@@ -1,647 +1,652 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Flame,
-  Gauge,
-  GitCompare,
-  Hand,
-  Play,
-  Sliders,
-  Volume2,
-  VolumeX,
-  Zap,
-} from 'lucide-react';
-import { motion } from 'motion/react';
-import { EngineAudioController } from './audio/EngineAudioController';
-import { EngineCadCanvas, type CompareEntry } from './components/EngineCadCanvas';
+import { ENGINE_PRESETS, EnginePreset } from './data/engines';
+import { EngineCadCanvas } from './components/EngineCadCanvas';
 import { FiringPhaseWheel } from './components/FiringPhaseWheel';
 import { OscilloscopeCanvas } from './components/OscilloscopeCanvas';
+import { EngineAudioController } from './audio/EngineAudioController';
 import {
-  ENGINE_PRESET_GROUPS,
-  getBoreStrokeRatio,
-  getEngineById,
-  type EngineSpec,
-} from './data/engines';
-import {
-  computeEngineTelemetry,
-  normalizeDeg720,
-  PISTON_SPEED_WARNING_MS,
-  stepEngineRpm,
-  type EngineTelemetry,
-} from './physics/kinematics';
+  applyGearShift,
+  computeCoupledRpm,
+  DrivetrainControls,
+  DrivetrainMode,
+  getEffectiveSprockets,
+  getOverallRatio,
+  SprocketMod,
+  stepDrivetrainPhysics,
+} from './physics/drivetrain';
+import { evaluateMechanicalStress, MechanicalStressReport } from './physics/stress';
+import './App.css';
+
+interface TelemetrySnapshot {
+  rpm: number;
+  speedKph: number;
+  netAccelMps2: number;
+  engineTorqueNm: number;
+  driveForceN: number;
+  resistForceN: number;
+  overallRatio: number;
+  coupledRpm: number;
+  wheelRps: number;
+  isStalled: boolean;
+  shiftCutActive: boolean;
+  slipperClutchActive: boolean;
+  gttActive: boolean;
+  stress: MechanicalStressReport;
+}
+
+function buildInitialTelemetry(
+  preset: EnginePreset,
+  controls: DrivetrainControls,
+  rpm: number,
+  speedMps: number,
+): TelemetrySnapshot {
+  const { wheelRps, overallRatio, coupledRpm } = computeCoupledRpm(
+    preset,
+    speedMps,
+    controls.gearIndex,
+    controls.sprocketMod,
+  );
+  const speedKph = speedMps * 3.6;
+  const stress = evaluateMechanicalStress({
+    preset,
+    rpm,
+    throttle: controls.throttle,
+    gearIndex: controls.gearIndex,
+    inclinePct: controls.inclinePct,
+    speedKph,
+    isStalled: false,
+  });
+
+  return {
+    rpm,
+    speedKph,
+    netAccelMps2: 0,
+    engineTorqueNm: 0,
+    driveForceN: 0,
+    resistForceN: 0,
+    overallRatio,
+    coupledRpm,
+    wheelRps,
+    isStalled: false,
+    shiftCutActive: false,
+    slipperClutchActive: false,
+    gttActive: false,
+    stress,
+  };
+}
 
 export function App() {
-  const [selectedGroupId, setSelectedGroupId] = useState<string>('cb350');
-  const [selectedVariantId, setSelectedVariantId] = useState<string>('cb350');
-  const [compareMode, setCompareMode] = useState<boolean>(false);
-  const [manualMode, setManualMode] = useState<boolean>(false);
-
-  const [throttle, setThrottle] = useState<number>(0);
-  const [isBlipping, setIsBlipping] = useState<boolean>(false);
-  const [audioActive, setAudioActive] = useState<boolean>(false);
-  const [analyserNode, setAnalyserNode] = useState<AnalyserNode | null>(null);
-  const [manualAngleDeg, setManualAngleDeg] = useState<number>(0);
-
-  const engine: EngineSpec = useMemo(() => getEngineById(selectedVariantId), [selectedVariantId]);
-  const selectedGroup = useMemo(
-    () => ENGINE_PRESET_GROUPS.find((g) => g.id === selectedGroupId) ?? ENGINE_PRESET_GROUPS[0],
-    [selectedGroupId]
+  const [selectedEngineId, setSelectedEngineId] = useState<string>(ENGINE_PRESETS[0].id);
+  const preset: EnginePreset = useMemo(
+    () => ENGINE_PRESETS.find((item) => item.id === selectedEngineId) ?? ENGINE_PRESETS[0],
+    [selectedEngineId],
   );
 
-  // Compare mode always compares CB350 (70x90.5) vs Ronin 225 (66x66) vs active KTM 390 variant
-  const compareEngines: readonly CompareEntry[] = useMemo(() => {
-    const cb = getEngineById('cb350');
-    const ronin = getEngineById('ronin225');
-    const ktm =
-      selectedVariantId === 'ktm390-2026'
-        ? getEngineById('ktm390-2026')
-        : getEngineById('ktm390-r');
-    return [
-      { engine: cb, label: 'CB350 (0.77)' },
-      { engine: ronin, label: 'RONIN 225 (1.00)' },
-      { engine: ktm, label: ktm.id === 'ktm390-2026' ? '390 2026 (1.58)' : '390 R (1.39)' },
-    ];
-  }, [selectedVariantId]);
+  const [mode, setMode] = useState<DrivetrainMode>('ROAD_DYNO');
+  const [gearIndex, setGearIndex] = useState<number>(1);
+  const [clutchHeld, setClutchHeld] = useState<boolean>(false);
+  const [rearBrakeHeld, setRearBrakeHeld] = useState<boolean>(false);
+  const [throttle, setThrottle] = useState<number>(0.22);
+  const [inclinePct, setInclinePct] = useState<number>(0);
+  const [sprocketMod, setSprocketMod] = useState<SprocketMod>({ frontDelta: 0, rearDelta: 0 });
+  const [muted, setMuted] = useState<boolean>(false);
 
-  // High-frequency physics state in refs for 60/120fps canvas + audio
-  const rpmRef = useRef<number>(engine.idleRpm);
-  const masterCrankDegRef = useRef<number>(0);
-  const throttleRef = useRef<number>(0);
-  const manualModeRef = useRef<boolean>(false);
-  const engineRef = useRef<EngineSpec>(engine);
-  const limiterCutRef = useRef<{ cutTimer: number }>({ cutTimer: 0 });
+  const controlsRef = useRef<DrivetrainControls>({
+    mode: 'ROAD_DYNO',
+    gearIndex: 1,
+    clutchHeld: false,
+    rearBrakeHeld: false,
+    throttle: 0.22,
+    inclinePct: 0,
+    sprocketMod: { frontDelta: 0, rearDelta: 0 },
+  });
+
+  useEffect(() => {
+    controlsRef.current = {
+      mode,
+      gearIndex,
+      clutchHeld,
+      rearBrakeHeld,
+      throttle,
+      inclinePct,
+      sprocketMod,
+    };
+  }, [mode, gearIndex, clutchHeld, rearBrakeHeld, throttle, inclinePct, sprocketMod]);
+
+  const crankAngleRef = useRef<number>(0);
+  const rpmRef = useRef<number>(preset.idleRpm);
+  const speedMpsRef = useRef<number>(0);
+  const isStalledRef = useRef<boolean>(false);
+  const shiftCutTimerRef = useRef<number>(0);
+  const slipperTimerRef = useRef<number>(0);
   const audioRef = useRef<EngineAudioController | null>(null);
 
-  const [telemetry, setTelemetry] = useState<EngineTelemetry>(() =>
-    computeEngineTelemetry(engine, 0, engine.idleRpm)
+  const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() =>
+    buildInitialTelemetry(preset, controlsRef.current, preset.idleRpm, 0),
   );
 
-  // Sync refs with React state
-  useEffect(() => {
-    engineRef.current = engine;
-    rpmRef.current = Math.min(engine.limiterRpm, Math.max(engine.idleRpm, rpmRef.current));
-    if (audioRef.current) {
-      audioRef.current.configureEngine(engine);
+  const ensureAudio = useCallback(() => {
+    if (!audioRef.current) {
+      audioRef.current = new EngineAudioController();
+      audioRef.current.setMuted(muted);
     }
-  }, [engine]);
+    audioRef.current.start();
+  }, [muted]);
 
-  useEffect(() => {
-    const effective = isBlipping ? 1.0 : throttle;
-    throttleRef.current = effective;
-  }, [throttle, isBlipping]);
+  const handleSelectEngine = useCallback((nextId: string) => {
+    const nextPreset = ENGINE_PRESETS.find((e) => e.id === nextId) ?? ENGINE_PRESETS[0];
+    setSelectedEngineId(nextPreset.id);
+    const maxGear = nextPreset.transmission.gears.length;
+    setGearIndex((prev) => (prev > maxGear ? maxGear : prev));
+    setSprocketMod({ frontDelta: 0, rearDelta: 0 });
+    rpmRef.current = nextPreset.idleRpm;
+    speedMpsRef.current = 0;
+    isStalledRef.current = false;
+    shiftCutTimerRef.current = 0;
+    slipperTimerRef.current = 0;
+    setTelemetry(buildInitialTelemetry(nextPreset, controlsRef.current, nextPreset.idleRpm, 0));
+  }, []);
 
-  useEffect(() => {
-    manualModeRef.current = manualMode;
-    if (audioRef.current && audioRef.current.getIsRunning()) {
-      audioRef.current.updateParams(
-        manualMode ? 0 : rpmRef.current,
-        throttleRef.current,
-        !manualMode
+  const shiftToGear = useCallback(
+    (targetGear: number) => {
+      ensureAudio();
+      const maxGear = preset.transmission.gears.length;
+      const clampedTarget = Math.max(0, Math.min(maxGear, targetGear));
+      const res = applyGearShift(
+        preset,
+        controlsRef.current.gearIndex,
+        clampedTarget,
+        rpmRef.current,
+        speedMpsRef.current,
+        controlsRef.current.sprocketMod,
+        isStalledRef.current,
       );
-    }
-  }, [manualMode]);
+      setGearIndex(res.gearIndex);
+      rpmRef.current = res.rpm;
+      isStalledRef.current = res.isStalled;
+      shiftCutTimerRef.current = res.shiftCutTimerSec;
+      slipperTimerRef.current = res.slipperActiveTimerSec;
+    },
+    [ensureAudio, preset],
+  );
 
-  // Spacebar hold-to-blip shortcut
+  const handleUpshift = useCallback(() => {
+    const current = controlsRef.current.gearIndex;
+    const maxGear = preset.transmission.gears.length;
+    shiftToGear(Math.min(maxGear, current + 1));
+  }, [preset.transmission.gears.length, shiftToGear]);
+
+  const handleDownshift = useCallback(() => {
+    const current = controlsRef.current.gearIndex;
+    shiftToGear(Math.max(0, current - 1));
+  }, [shiftToGear]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !e.repeat) {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) {
+        return;
+      }
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
         e.preventDefault();
-        setIsBlipping(true);
+        handleUpshift();
+      } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        handleDownshift();
+      } else if (e.key === 'c' || e.key === 'C') {
+        setClutchHeld(true);
+      } else if (e.key === 'b' || e.key === 'B') {
+        setRearBrakeHeld(true);
+      } else if (e.key >= '0' && e.key <= '9') {
+        const digit = Number(e.key);
+        const nextThrottle = digit === 0 ? 0 : digit / 9;
+        setThrottle(nextThrottle);
       }
     };
+
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
-        setIsBlipping(false);
+      if (e.key === 'c' || e.key === 'C') {
+        setClutchHeld(false);
+      } else if (e.key === 'b' || e.key === 'B') {
+        setRearBrakeHeld(false);
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, []);
+  }, [handleDownshift, handleUpshift]);
 
-  // Main physics + telemetry loop
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
-    let lastUiUpdate = 0;
+    let uiAccumulator = 0;
 
     const tick = (now: number) => {
-      const dtSec = Math.min(0.05, (now - lastTime) / 1000);
+      const rawDt = (now - lastTime) / 1000;
       lastTime = now;
+      const dt = Math.max(0.001, Math.min(0.05, rawDt));
 
-      const currentEngine = engineRef.current;
+      const step = stepDrivetrainPhysics({
+        preset,
+        controls: controlsRef.current,
+        dt,
+        currentRpm: rpmRef.current,
+        currentSpeedMps: speedMpsRef.current,
+        isStalled: isStalledRef.current,
+        shiftCutTimerSec: shiftCutTimerRef.current,
+        slipperActiveTimerSec: slipperTimerRef.current,
+      });
 
-      if (!manualModeRef.current) {
-        const nextRpm = stepEngineRpm(
-          rpmRef.current,
-          throttleRef.current,
-          currentEngine,
-          dtSec,
-          limiterCutRef.current
-        );
-        rpmRef.current = nextRpm;
+      rpmRef.current = step.rpm;
+      speedMpsRef.current = step.speedMps;
+      isStalledRef.current = step.isStalled;
+      shiftCutTimerRef.current = step.shiftCutTimerSec;
+      slipperTimerRef.current = step.slipperActiveTimerSec;
 
-        // Advance crank angle: deg/s = (RPM / 60) * 360 = RPM * 6
-        // For visual clarity at high RPMs while preserving exact frequency ratios,
-        // we advance real-time crank angle at 1:1 physical speed (with subtle stroboscopic cap only if needed? No, 1:1 physical or 0.12x slow-mo? Let's keep 1:1 or 0.15x? Actually at 6000 RPM, 6000/60 = 100 rev/s which aliases on 60Hz monitors! Let's apply a clean time-scale factor of 0.08x for visual legibility while AudioWorklet runs at 1.0x real-time!).
-        const visualTimeScale = 0.06;
-        const deltaDeg = nextRpm * 6 * dtSec * visualTimeScale;
-        masterCrankDegRef.current = normalizeDeg720(masterCrankDegRef.current + deltaDeg);
+      const degPerSec = (step.rpm / 60) * 360;
+      crankAngleRef.current = (crankAngleRef.current + degPerSec * dt) % 720;
 
-        if (audioRef.current && audioRef.current.getIsRunning()) {
-          audioRef.current.updateParams(nextRpm, throttleRef.current, true);
-        }
-      }
+      const stress = evaluateMechanicalStress({
+        preset,
+        rpm: step.rpm,
+        throttle: step.effectiveThrottle,
+        gearIndex: controlsRef.current.gearIndex,
+        inclinePct: controlsRef.current.inclinePct,
+        speedKph: step.speedKph,
+        isStalled: step.isStalled,
+      });
 
-      // Throttle React UI telemetry updates to ~30Hz for crisp readability without React overhead
-      if (now - lastUiUpdate >= 32) {
-        lastUiUpdate = now;
-        const effectiveRpm = manualModeRef.current ? 0 : rpmRef.current;
-        setTelemetry(
-          computeEngineTelemetry(currentEngine, masterCrankDegRef.current, effectiveRpm)
-        );
+      audioRef.current?.update({
+        rpm: step.rpm,
+        throttle: step.effectiveThrottle,
+        cylinderCount: preset.cylinderCount,
+        strokeCycles: preset.strokeCycles,
+        baseToneHz: preset.exhaustToneHz,
+        isStalled: step.isStalled,
+        luggingIndexPct: stress.luggingIndexPct,
+        shiftCutActive: step.shiftCutActive,
+      });
+
+      uiAccumulator += dt;
+      if (uiAccumulator >= 0.05) {
+        uiAccumulator = 0;
+        setTelemetry({
+          rpm: step.rpm,
+          speedKph: step.speedKph,
+          netAccelMps2: step.netAccelMps2,
+          engineTorqueNm: step.engineTorqueNm,
+          driveForceN: step.driveForceN,
+          resistForceN: step.resistForceN,
+          overallRatio: step.overallRatio,
+          coupledRpm: step.coupledRpm,
+          wheelRps: step.wheelRps,
+          isStalled: step.isStalled,
+          shiftCutActive: step.shiftCutActive,
+          slipperClutchActive: step.slipperClutchActive,
+          gttActive: step.gttActive,
+          stress,
+        });
       }
 
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, []);
-
-  // Cleanup audio on unmount
-  useEffect(() => {
     return () => {
-      audioRef.current?.dispose();
+      cancelAnimationFrame(rafId);
+      audioRef.current?.stop();
     };
-  }, []);
+  }, [preset]);
 
-  const handleToggleAudio = useCallback(async () => {
-    if (!audioRef.current) {
-      audioRef.current = new EngineAudioController();
-    }
-    if (audioActive) {
-      audioRef.current.stop();
-      setAudioActive(false);
-    } else {
-      const ok = await audioRef.current.start(engineRef.current, masterCrankDegRef.current);
-      setAudioActive(ok);
-      if (ok) {
-        setAnalyserNode(audioRef.current.getAnalyser());
-        audioRef.current.updateParams(
-          manualModeRef.current ? 0 : rpmRef.current,
-          throttleRef.current,
-          !manualModeRef.current
-        );
-      }
-    }
-  }, [audioActive]);
-
-  const handleSelectGroup = (groupId: string) => {
-    const grp = ENGINE_PRESET_GROUPS.find((g) => g.id === groupId);
-    if (!grp) return;
-    setSelectedGroupId(groupId);
-    setSelectedVariantId(grp.defaultVariantId);
+  const toggleMute = () => {
+    ensureAudio();
+    const nextMuted = !muted;
+    setMuted(nextMuted);
+    audioRef.current?.setMuted(nextMuted);
   };
 
-  const handleManualCrankScrub = useCallback((deltaDeg: number) => {
-    const next = normalizeDeg720(masterCrankDegRef.current + deltaDeg);
-    masterCrankDegRef.current = next;
-    setManualAngleDeg(next);
-    setTelemetry(computeEngineTelemetry(engineRef.current, next, 0));
-  }, []);
-
-  const handleManualSliderChange = (deg: number) => {
-    const next = normalizeDeg720(deg);
-    masterCrankDegRef.current = next;
-    setManualAngleDeg(next);
-    setTelemetry(computeEngineTelemetry(engineRef.current, next, 0));
-  };
-
-  const boreStrokeRatio = getBoreStrokeRatio(engine);
-  const rpmPercent = Math.min(100, (telemetry.rpm / engine.limiterRpm) * 100);
-  const redlinePercent = (engine.redlineRpm / engine.limiterRpm) * 100;
-  const primaryCyl = telemetry.cylinders[0];
+  const { frontTeeth, rearTeeth, finalDriveRatio } = getEffectiveSprockets(preset, sprocketMod);
+  const liveOverallRatio = getOverallRatio(preset, gearIndex, sprocketMod);
+  const gearCount = preset.transmission.gears.length;
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#090b0f] text-slate-100">
-      {/* Top Industrial Header */}
-      <header className="border-b border-slate-800/90 bg-[#0b0f17]/95 px-4 py-3 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-400">
-              <Gauge className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-sm font-bold tracking-tight text-slate-100 sm:text-base">
-                STROKE &amp; FIRING{' '}
-                <span className="font-normal text-slate-400">
-                  — First-Principles Motorcycle Engine Lab
-                </span>
-              </h1>
-              <p className="font-mono-cad text-[11px] text-slate-400">
-                SLIDER-CRANK KINEMATICS • 720° PHASE CADENCE • REAL-TIME AUDIOWORKLET WAVEGUIDE
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Compare Mode Toggle */}
-            <button
-              type="button"
-              onClick={() => setCompareMode((v) => !v)}
-              className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 font-mono-cad text-xs font-medium transition ${
-                compareMode
-                  ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
-                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
-              }`}
-            >
-              <GitCompare className="h-3.5 w-3.5" />
-              {compareMode ? 'EXIT COMPARE' : 'SPLIT COMPARE (CB350 / RONIN / 390)'}
-            </button>
-
-            {/* Start Ignition / Unmute AudioWorklet */}
-            <button
-              type="button"
-              onClick={handleToggleAudio}
-              className={`flex items-center gap-2 rounded-md border px-3.5 py-1.5 font-mono-cad text-xs font-semibold transition ${
-                audioActive
-                  ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.2)]'
-                  : 'border-amber-500/60 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-              }`}
-            >
-              {audioActive ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-              {audioActive ? 'IGNITION ON (MUTE)' : 'START IGNITION / UNMUTE'}
-            </button>
-          </div>
+    <div className="lab-shell" onPointerDown={ensureAudio}>
+      <header className="lab-header">
+        <div>
+          <p className="eyebrow">POWERTRAIN &amp; DYNAMICS SIMULATION LAB</p>
+          <h1>Stroke &amp; Firing — Coupled Gearbox &amp; Stress Analyzer</h1>
         </div>
-
-        {/* Engine Preset Bar */}
-        <div className="mx-auto mt-3 flex max-w-[1600px] flex-wrap items-center gap-2">
-          {ENGINE_PRESET_GROUPS.map((group) => {
-            const active = group.id === selectedGroupId;
-            return (
-              <button
-                key={group.id}
-                type="button"
-                onClick={() => handleSelectGroup(group.id)}
-                className={`flex items-center gap-2 rounded-md border px-3 py-1.5 text-left transition ${
-                  active
-                    ? 'border-amber-500/60 bg-slate-800/90 text-slate-100'
-                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200'
-                }`}
-              >
-                <span className="text-xs font-semibold">{group.label}</span>
-                <span
-                  className={`rounded px-1.5 py-0.5 font-mono-cad text-[10px] ${
-                    active ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  {group.badge}
-                </span>
-              </button>
-            );
-          })}
-
-          {/* Sub-toggle for KTM 390 Duke: R (89x64mm) vs 2026 Std (89x56.15mm) */}
-          {selectedGroup.variants.length > 1 && (
-            <div className="ml-auto flex items-center gap-1 rounded-md border border-orange-500/40 bg-orange-950/20 p-1">
-              <span className="px-2 font-mono-cad text-[10px] font-semibold uppercase text-orange-300">
-                Spec:
-              </span>
-              {selectedGroup.variants.map((variant) => (
-                <button
-                  key={variant.id}
-                  type="button"
-                  onClick={() => setSelectedVariantId(variant.id)}
-                  className={`rounded px-2.5 py-1 font-mono-cad text-[11px] font-medium transition ${
-                    selectedVariantId === variant.id
-                      ? 'bg-orange-500 text-slate-950'
-                      : 'text-orange-200/80 hover:bg-orange-500/15'
-                  }`}
-                >
-                  {variant.id === 'ktm390-r' ? 'R (89×64mm)' : '2026 Std (89×56.15mm)'}
-                </button>
-              ))}
-            </div>
-          )}
+        <div className="header-controls">
+          <div className="mode-toggle" role="group" aria-label="Simulation Mode">
+            <button
+              type="button"
+              className={mode === 'ROAD_DYNO' ? 'active' : ''}
+              onClick={() => setMode('ROAD_DYNO')}
+            >
+              On-Road Dyno
+            </button>
+            <button
+              type="button"
+              className={mode === 'FREE_REV' ? 'active' : ''}
+              onClick={() => setMode('FREE_REV')}
+            >
+              Free-Rev Stand
+            </button>
+          </div>
+          <button type="button" className="audio-btn" onClick={toggleMute}>
+            {muted ? 'Unmute Synth' : 'Mute Synth'}
+          </button>
         </div>
       </header>
 
-      {/* Main Lab Workspace */}
-      <main className="mx-auto grid w-full max-w-[1600px] flex-1 grid-cols-1 gap-4 p-4 lg:grid-cols-12">
-        {/* Left / Center Stage: High-DPI CAD Cutaway + Oscilloscope */}
-        <section className="flex flex-col gap-3 lg:col-span-8">
-          <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#0b0f17] px-3.5 py-2">
-            <div className="flex items-center gap-2.5">
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ backgroundColor: engine.accentHex }}
-              />
-              <div>
-                <span className="text-sm font-semibold text-slate-100">
-                  {compareMode
-                    ? 'Side-by-Side Scale Comparison — Identical RPM & mm Scale'
-                    : engine.name}
-                </span>
-                <span className="ml-2.5 font-mono-cad text-xs text-slate-400">
-                  {compareMode
-                    ? 'CB350 (70×90.5) vs Ronin (66×66) vs KTM 390'
-                    : engine.subtitle}
-                </span>
-              </div>
-            </div>
-            <div className="hidden font-mono-cad text-[11px] text-slate-400 sm:block">
-              CAD SCALE: 1:1 RELATIVE • VISUAL TIME 0.06× FOR STROBE CLARITY
-            </div>
-          </div>
+      <section className="preset-bar">
+        {ENGINE_PRESETS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`preset-chip ${item.id === preset.id ? 'selected' : ''}`}
+            onClick={() => handleSelectEngine(item.id)}
+          >
+            <span className="preset-dot" style={{ backgroundColor: item.accentColor }} />
+            <span>{item.name}</span>
+          </button>
+        ))}
+      </section>
 
-          <div className="h-[430px] w-full sm:h-[500px]">
+      <section className="telemetry-strip">
+        <div className="metric-card">
+          <span className="metric-label">Engine Speed</span>
+          <strong className="metric-value">
+            {telemetry.isStalled ? 'STALLED' : `${Math.round(telemetry.rpm)} RPM`}
+          </strong>
+          <span className="metric-sub">
+            Redline {preset.redlineRpm} · Coupled {Math.round(telemetry.coupledRpm)} RPM
+          </span>
+        </div>
+        <div className="metric-card">
+          <span className="metric-label">Road Speed &amp; Accel</span>
+          <strong className="metric-value">{telemetry.speedKph.toFixed(1)} km/h</strong>
+          <span className="metric-sub">
+            {telemetry.netAccelMps2 >= 0 ? '+' : ''}
+            {telemetry.netAccelMps2.toFixed(2)} m/s² · Wheel {telemetry.wheelRps.toFixed(1)} RPS
+          </span>
+        </div>
+        <div className="metric-card">
+          <span className="metric-label">Gear &amp; Overall Ratio</span>
+          <strong className="metric-value">
+            {gearIndex === 0 ? 'N' : `G${gearIndex}`} ·{' '}
+            {liveOverallRatio > 0 ? `${liveOverallRatio.toFixed(2)}:1` : '—'}
+          </strong>
+          <span className="metric-sub">
+            Final {frontTeeth}T / {rearTeeth}T ({finalDriveRatio.toFixed(2)}:1)
+          </span>
+        </div>
+        <div className="metric-card">
+          <span className="metric-label">Engine Torque &amp; Drive</span>
+          <strong className="metric-value">{telemetry.engineTorqueNm.toFixed(1)} Nm</strong>
+          <span className="metric-sub">
+            Drive {Math.round(telemetry.driveForceN)} N vs Resist {Math.round(telemetry.resistForceN)} N
+          </span>
+        </div>
+        <div className="metric-card status-card">
+          <span className="metric-label">Health &amp; Telemetry</span>
+          <strong className="metric-value">{telemetry.stress.healthState}</strong>
+          <div className="badges-row">
+            {telemetry.slipperClutchActive && (
+              <span className="badge badge-warn">SLIPPER CLUTCH ACTIVE</span>
+            )}
+            {telemetry.gttActive && <span className="badge badge-ok">GTT ANTI-STALL</span>}
+            {telemetry.shiftCutActive && <span className="badge badge-info">90ms SHIFT CUT</span>}
+            {clutchHeld && <span className="badge badge-muted">CLUTCH HELD</span>}
+            {rearBrakeHeld && <span className="badge badge-warn">REAR BRAKE</span>}
+          </div>
+        </div>
+      </section>
+
+      <main className="main-grid">
+        <div className="visual-column">
+          <div className="panel">
+            <div className="panel-head">
+              <h2>Mechanism &amp; Kinematics CAD</h2>
+              <span className="panel-meta">
+                {preset.configuration} · {preset.boreMm}×{preset.strokeMm} mm
+              </span>
+            </div>
             <EngineCadCanvas
-              engine={engine}
-              compareMode={compareMode}
-              compareEngines={compareEngines}
-              masterCrankDegRef={masterCrankDegRef}
-              rpmRef={rpmRef}
-              manualMode={manualMode}
-              onManualCrankScrub={handleManualCrankScrub}
+              preset={preset}
+              crankAngleRef={crankAngleRef}
+              rpm={telemetry.rpm}
+              throttle={throttle}
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <OscilloscopeCanvas
-              analyser={analyserNode}
-              audioActive={audioActive}
-              accentHex={engine.accentHex}
-            />
-            <FiringPhaseWheel
-              engine={engine}
-              masterCrankDeg={telemetry.masterCrankDeg}
-              primaryCylinder={primaryCyl}
-            />
+          <div className="sub-visuals">
+            <div className="panel">
+              <div className="panel-head">
+                <h3>Firing &amp; Crank Phase</h3>
+                <span className="panel-meta">{preset.firingOrder}</span>
+              </div>
+              <FiringPhaseWheel preset={preset} crankAngleRef={crankAngleRef} />
+            </div>
+            <div className="panel">
+              <div className="panel-head">
+                <h3>Cylinder &amp; Exhaust Oscilloscope</h3>
+                <span className="panel-meta">Live Waveform</span>
+              </div>
+              <OscilloscopeCanvas
+                preset={preset}
+                crankAngleRef={crankAngleRef}
+                rpm={telemetry.rpm}
+                throttle={throttle}
+              />
+            </div>
           </div>
-        </section>
+        </div>
 
-        {/* Right Telemetry & Control Rail */}
-        <aside className="flex flex-col gap-3 lg:col-span-4">
-          {/* Live Telemetry Readouts */}
-          <div className="rounded-lg border border-slate-800 bg-[#0b0f17] p-3.5">
-            <div className="mb-2.5 flex items-center justify-between">
-              <span className="font-mono-cad text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Live Telemetry
-              </span>
-              {telemetry.isPistonSpeedWarning && (
-                <motion.span
-                  initial={{ opacity: 0.6 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ repeat: Infinity, repeatType: 'reverse', duration: 0.45 }}
-                  className="flex items-center gap-1 rounded border border-red-500/50 bg-red-500/15 px-2 py-0.5 font-mono-cad text-[10px] font-bold text-red-300"
+        <aside className="controls-column">
+          <div className="panel">
+            <h2>Gearbox &amp; Rider Controls</h2>
+            <p className="hint-text">
+              Keys: <code>↑/W</code> Upshift · <code>↓/S</code> Downshift · <code>C</code> Clutch ·{' '}
+              <code>B</code> Rear Brake · <code>0–9</code> Throttle
+            </p>
+
+            <div className="gear-selector-wrap">
+              <div className="gear-buttons">
+                <button
+                  type="button"
+                  className={`gear-btn ${gearIndex === 0 ? 'selected' : ''}`}
+                  onClick={() => shiftToGear(0)}
                 >
-                  <AlertTriangle className="h-3 w-3" />
-                  &gt; {PISTON_SPEED_WARNING_MS} m/s STRESS
-                </motion.span>
-              )}
-            </div>
-
-            {/* RPM Bar */}
-            <div className="mb-3 rounded-md border border-slate-800/90 bg-slate-950/80 p-2.5">
-              <div className="flex items-baseline justify-between">
-                <span className="font-mono-cad text-[11px] text-slate-400">ENGINE SPEED</span>
-                <div className="font-mono-cad text-2xl font-bold tracking-tight text-slate-100">
-                  {Math.round(telemetry.rpm).toLocaleString()}{' '}
-                  <span className="text-xs font-normal text-slate-400">RPM</span>
-                </div>
+                  N
+                </button>
+                {Array.from({ length: gearCount }, (_, idx) => idx + 1).map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    className={`gear-btn ${gearIndex === g ? 'selected' : ''}`}
+                    onClick={() => shiftToGear(g)}
+                  >
+                    {g}
+                  </button>
+                ))}
               </div>
-              <div className="relative mt-2 h-2.5 w-full overflow-hidden rounded-sm bg-slate-900">
-                {/* Redline zone marker */}
-                <div
-                  className="absolute top-0 bottom-0 right-0 bg-red-500/25"
-                  style={{ left: `${redlinePercent}%` }}
-                />
-                <div
-                  className="h-full transition-[width] duration-75"
-                  style={{
-                    width: `${rpmPercent}%`,
-                    backgroundColor:
-                      telemetry.rpm >= engine.redlineRpm ? '#ef4444' : engine.accentHex,
-                  }}
-                />
-              </div>
-              <div className="mt-1 flex justify-between font-mono-cad text-[10px] text-slate-500">
-                <span>IDLE {engine.idleRpm}</span>
-                <span className="text-red-400/80">REDLINE {engine.redlineRpm.toLocaleString()}</span>
+              <div className="shift-step-buttons">
+                <button type="button" className="secondary-btn" onClick={handleDownshift}>
+                  ↓ Downshift
+                </button>
+                <button type="button" className="secondary-btn" onClick={handleUpshift}>
+                  ↑ Upshift
+                </button>
               </div>
             </div>
 
-            {/* 4 Key Telemetry Tiles */}
-            <div className="grid grid-cols-2 gap-2">
-              <div
-                className={`rounded-md border p-2.5 ${
-                  telemetry.isPistonSpeedWarning
-                    ? 'border-red-500/50 bg-red-950/20'
-                    : 'border-slate-800 bg-slate-950/70'
-                }`}
-              >
-                <div className="font-mono-cad text-[10px] text-slate-400">MEAN PISTON SPEED</div>
-                <div
-                  className={`mt-0.5 font-mono-cad text-lg font-bold ${
-                    telemetry.isPistonSpeedWarning ? 'text-red-300' : 'text-slate-100'
-                  }`}
-                >
-                  {telemetry.meanPistonSpeedMs.toFixed(2)}{' '}
-                  <span className="text-xs font-normal text-slate-400">m/s</span>
-                </div>
-              </div>
-
-              <div className="rounded-md border border-slate-800 bg-slate-950/70 p-2.5">
-                <div className="font-mono-cad text-[10px] text-slate-400">PEAK PISTON G-FORCE</div>
-                <div className="mt-0.5 font-mono-cad text-lg font-bold text-slate-100">
-                  {telemetry.peakPistonGForce.toFixed(0)}{' '}
-                  <span className="text-xs font-normal text-slate-400">G</span>
-                </div>
-              </div>
-
-              <div className="rounded-md border border-slate-800 bg-slate-950/70 p-2.5">
-                <div className="font-mono-cad text-[10px] text-slate-400">FIRING FREQUENCY</div>
-                <div className="mt-0.5 font-mono-cad text-lg font-bold text-slate-100">
-                  {telemetry.firingFrequencyHz.toFixed(1)}{' '}
-                  <span className="text-xs font-normal text-slate-400">Hz</span>
-                </div>
-              </div>
-
-              <div className="rounded-md border border-slate-800 bg-slate-950/70 p-2.5">
-                <div className="font-mono-cad text-[10px] text-slate-400">CRANK ANGLE (720°)</div>
-                <div className="mt-0.5 font-mono-cad text-lg font-bold text-slate-100">
-                  {telemetry.masterCrankDeg.toFixed(1)}°
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Throttle & Manual Flywheel Controls */}
-          <div className="rounded-lg border border-slate-800 bg-[#0b0f17] p-3.5 space-y-3.5">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 font-mono-cad text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                <Sliders className="h-3.5 w-3.5" />
-                Throttle &amp; Crank Control
-              </span>
+            <div className="lever-row">
               <button
                 type="button"
-                onClick={() => setManualMode((v) => !v)}
-                className={`flex items-center gap-1.5 rounded border px-2.5 py-1 font-mono-cad text-[10px] font-semibold transition ${
-                  manualMode
-                    ? 'border-amber-500/60 bg-amber-500/20 text-amber-200'
-                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600'
-                }`}
+                className={`toggle-lever ${clutchHeld ? 'engaged' : ''}`}
+                onPointerDown={() => {
+                  ensureAudio();
+                  setClutchHeld(true);
+                }}
+                onPointerUp={() => setClutchHeld(false)}
+                onPointerLeave={() => setClutchHeld(false)}
+                onClick={() => setClutchHeld((v) => !v)}
               >
-                {manualMode ? <Play className="h-3 w-3" /> : <Hand className="h-3 w-3" />}
-                {manualMode ? 'RESUME RUNNING' : 'MANUAL FLYWHEEL DRAG'}
+                Clutch Lever (C): {clutchHeld ? 'PULLED' : 'ENGAGED'}
+              </button>
+              <button
+                type="button"
+                className={`toggle-lever ${rearBrakeHeld ? 'engaged-warn' : ''}`}
+                onPointerDown={() => {
+                  ensureAudio();
+                  setRearBrakeHeld(true);
+                }}
+                onPointerUp={() => setRearBrakeHeld(false)}
+                onPointerLeave={() => setRearBrakeHeld(false)}
+                onClick={() => setRearBrakeHeld((v) => !v)}
+              >
+                Rear Brake (B): {rearBrakeHeld ? 'APPLIED' : 'RELEASED'}
               </button>
             </div>
 
-            {!manualMode ? (
-              <>
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between font-mono-cad text-xs">
-                    <span className="text-slate-300">TWIST-GRIP THROTTLE</span>
-                    <span className="font-bold text-amber-400">
-                      {Math.round((isBlipping ? 1 : throttle) * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={Math.round((isBlipping ? 1 : throttle) * 100)}
-                    onChange={(e) => setThrottle(Number(e.target.value) / 100)}
-                    className="cad-slider w-full"
-                  />
-                </div>
+            <div className="slider-group">
+              <label htmlFor="throttle-slider">
+                <span>Throttle</span>
+                <strong>{Math.round(throttle * 100)}%</strong>
+              </label>
+              <input
+                id="throttle-slider"
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(throttle * 100)}
+                onChange={(e) => setThrottle(Number(e.target.value) / 100)}
+              />
+            </div>
 
-                <button
-                  type="button"
-                  onPointerDown={() => setIsBlipping(true)}
-                  onPointerUp={() => setIsBlipping(false)}
-                  onPointerLeave={() => setIsBlipping(false)}
-                  className={`flex w-full items-center justify-center gap-2 rounded-md border py-2.5 font-mono-cad text-xs font-bold uppercase tracking-wider transition select-none ${
-                    isBlipping
-                      ? 'border-orange-400 bg-orange-500 text-slate-950 shadow-[0_0_20px_rgba(249,115,22,0.45)]'
-                      : 'border-orange-500/50 bg-orange-500/15 text-orange-200 hover:bg-orange-500/25'
-                  }`}
-                >
-                  <Flame className="h-4 w-4" />
-                  HOLD TO BLIP THROTTLE (SPACEBAR)
-                </button>
-              </>
-            ) : (
-              <div className="space-y-2 rounded-md border border-amber-500/30 bg-amber-950/15 p-2.5">
-                <div className="flex items-center justify-between font-mono-cad text-xs">
-                  <span className="text-amber-200">DEGREE-BY-DEGREE SCRUB</span>
-                  <span className="font-bold text-amber-300">{manualAngleDeg.toFixed(1)}°</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={720}
-                  step={1}
-                  value={Math.round(manualAngleDeg)}
-                  onChange={(e) => handleManualSliderChange(Number(e.target.value))}
-                  className="cad-slider w-full"
-                />
-                <div className="grid grid-cols-4 gap-1 text-center font-mono-cad text-[10px]">
-                  <button
-                    type="button"
-                    onClick={() => handleManualSliderChange(0)}
-                    className="rounded bg-orange-500/20 py-1 text-orange-300 hover:bg-orange-500/30"
-                  >
-                    0° PWR
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleManualSliderChange(180)}
-                    className="rounded bg-slate-800 py-1 text-slate-300 hover:bg-slate-700"
-                  >
-                    180° EXH
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleManualSliderChange(360)}
-                    className="rounded bg-sky-500/20 py-1 text-sky-300 hover:bg-sky-500/30"
-                  >
-                    360° INT
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleManualSliderChange(540)}
-                    className="rounded bg-yellow-500/20 py-1 text-yellow-300 hover:bg-yellow-500/30"
-                  >
-                    540° CMP
-                  </button>
-                </div>
-              </div>
-            )}
+            <div className="slider-group">
+              <label htmlFor="incline-slider">
+                <span>Road Incline Grade</span>
+                <strong>{inclinePct.toFixed(1)}%</strong>
+              </label>
+              <input
+                id="incline-slider"
+                type="range"
+                min={0}
+                max={12}
+                step={0.5}
+                value={inclinePct}
+                onChange={(e) => setInclinePct(Number(e.target.value))}
+              />
+            </div>
           </div>
 
-          {/* Geometry & Acoustic Spec Card */}
-          <div className="rounded-lg border border-slate-800 bg-[#0b0f17] p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="font-mono-cad text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Engine Geometry &amp; Acoustics
-              </span>
-              <span className="rounded bg-slate-800 px-2 py-0.5 font-mono-cad text-[10px] text-slate-300">
-                B/S {boreStrokeRatio.toFixed(2)}
-              </span>
+          <div className="panel">
+            <div className="panel-head-inline">
+              <h2>Live Sprocket Mod</h2>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => setSprocketMod({ frontDelta: 0, rearDelta: 0 })}
+              >
+                Reset Stock
+              </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 font-mono-cad text-[11px]">
-              <div className="rounded bg-slate-950/80 p-2">
-                <div className="text-[10px] text-slate-500">BORE × STROKE</div>
-                <div className="mt-0.5 font-semibold text-slate-200">
-                  {engine.boreMm} × {engine.strokeMm}
-                </div>
+            <div className="slider-group">
+              <label htmlFor="front-sprocket-slider">
+                <span>
+                  Front Sprocket ({sprocketMod.frontDelta >= 0 ? `+${sprocketMod.frontDelta}` : sprocketMod.frontDelta}T)
+                </span>
+                <strong>{frontTeeth}T</strong>
+              </label>
+              <input
+                id="front-sprocket-slider"
+                type="range"
+                min={-2}
+                max={2}
+                step={1}
+                value={sprocketMod.frontDelta}
+                onChange={(e) =>
+                  setSprocketMod((prev) => ({ ...prev, frontDelta: Number(e.target.value) }))
+                }
+              />
+            </div>
+
+            <div className="slider-group">
+              <label htmlFor="rear-sprocket-slider">
+                <span>
+                  Rear Sprocket ({sprocketMod.rearDelta >= 0 ? `+${sprocketMod.rearDelta}` : sprocketMod.rearDelta}T)
+                </span>
+                <strong>{rearTeeth}T</strong>
+              </label>
+              <input
+                id="rear-sprocket-slider"
+                type="range"
+                min={-5}
+                max={5}
+                step={1}
+                value={sprocketMod.rearDelta}
+                onChange={(e) =>
+                  setSprocketMod((prev) => ({ ...prev, rearDelta: Number(e.target.value) }))
+                }
+              />
+            </div>
+          </div>
+
+          <div className="panel">
+            <h2>3-Axis Mechanical Stress Analyzer</h2>
+            <p className="stress-note">{telemetry.stress.summaryNote}</p>
+
+            <div className="stress-axis">
+              <div className="axis-header">
+                <span>1. Piston-Speed Shear</span>
+                <strong>
+                  {telemetry.stress.pistonSpeedMps.toFixed(1)} m/s (
+                  {Math.round(telemetry.stress.pistonShearStressPct)}%)
+                </strong>
               </div>
-              <div className="rounded bg-slate-950/80 p-2">
-                <div className="text-[10px] text-slate-500">ROD LENGTH</div>
-                <div className="mt-0.5 font-semibold text-slate-200">{engine.rodLengthMm} mm</div>
-              </div>
-              <div className="rounded bg-slate-950/80 p-2">
-                <div className="text-[10px] text-slate-500">COMPRESSION</div>
-                <div className="mt-0.5 font-semibold text-slate-200">
-                  {engine.compressionRatio}:1
-                </div>
-              </div>
-              <div className="rounded bg-slate-950/80 p-2">
-                <div className="text-[10px] text-slate-500">DISPLACEMENT</div>
-                <div className="mt-0.5 font-semibold text-slate-200">
-                  {engine.displacementCc} cc
-                </div>
-              </div>
-              <div className="rounded bg-slate-950/80 p-2">
-                <div className="text-[10px] text-slate-500">INERTIA J</div>
-                <div className="mt-0.5 font-semibold text-slate-200">
-                  {engine.flywheelInertia} kg·m²
-                </div>
-              </div>
-              <div className="rounded bg-slate-950/80 p-2">
-                <div className="text-[10px] text-slate-500">VALVETRAIN</div>
-                <div className="mt-0.5 truncate font-semibold text-slate-200">
-                  {engine.valvetrain}
-                </div>
+              <div className="bar-track">
+                <div
+                  className="bar-fill shear"
+                  style={{ width: `${Math.min(100, telemetry.stress.pistonShearStressPct)}%` }}
+                />
               </div>
             </div>
 
-            <div className="flex items-start gap-2 rounded-md border border-slate-800/80 bg-slate-950/70 p-2.5 text-xs text-slate-300">
-              <Zap className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-              <div>
-                <div className="font-mono-cad text-[10px] font-semibold uppercase text-amber-300">
-                  {engine.acoustics.characterLabel}
-                </div>
-                <p className="mt-1 leading-relaxed text-slate-400">{engine.engineeringNote}</p>
+            <div className="stress-axis">
+              <div className="axis-header">
+                <span>2. Con-Rod Inertial Tensile</span>
+                <strong>
+                  {Math.round(telemetry.stress.peakPistonGs).toLocaleString()} G (
+                  {Math.round(telemetry.stress.rodTensileStressPct)}%)
+                </strong>
+              </div>
+              <div className="bar-track">
+                <div
+                  className="bar-fill rod"
+                  style={{ width: `${Math.min(100, telemetry.stress.rodTensileStressPct)}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="stress-axis">
+              <div className="axis-header">
+                <span>3. Low-RPM Lugging / Knock</span>
+                <strong>
+                  {Math.round(telemetry.stress.luggingIndexPct)}% (Lug &lt;{' '}
+                  {preset.transmission.lugRpmThreshold} RPM)
+                </strong>
+              </div>
+              <div className="bar-track">
+                <div
+                  className="bar-fill lug"
+                  style={{ width: `${Math.min(100, telemetry.stress.luggingIndexPct)}%` }}
+                />
               </div>
             </div>
           </div>

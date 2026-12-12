@@ -5,7 +5,7 @@
 .lab-shell {
   max-width: 1440px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 20px 20px 92px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -217,12 +217,6 @@
   border: 1px solid rgba(56, 189, 248, 0.45);
 }
 
-.badge-muted {
-  background: rgba(148, 163, 184, 0.18);
-  color: #cbd5e1;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-}
-
 .main-grid {
   display: grid;
   grid-template-columns: 1.45fr 1fr;
@@ -352,99 +346,15 @@
   color: #cbd5e1;
 }
 
-.hint-text {
-  font-size: 12px;
-  color: #94a3b8;
-  margin: 8px 0 14px;
-}
-
-.hint-text code {
-  background: #0d1017;
-  padding: 2px 5px;
-  border-radius: 4px;
-  color: #e2e8f0;
-}
-
-.gear-selector-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
-.gear-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.gear-btn {
-  min-width: 40px;
-  height: 36px;
-  border-radius: 8px;
-  border: 1px solid #2c3548;
-  background: #0d1017;
-  color: #e2e8f0;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.gear-btn.selected {
-  background: #f59e0b;
-  color: #090d16;
-  border-color: #fbbf24;
-}
-
-.shift-step-buttons {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.secondary-btn,
 .link-btn {
   background: #1c2333;
   border: 1px solid #303b52;
   color: #e2e8f0;
   border-radius: 8px;
-  padding: 7px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.link-btn {
   padding: 4px 10px;
-}
-
-.lever-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-bottom: 14px;
-}
-
-.toggle-lever {
-  background: #0d1017;
-  border: 1px solid #2c3548;
-  color: #cbd5e1;
-  border-radius: 8px;
-  padding: 9px 10px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-}
-
-.toggle-lever.engaged {
-  background: rgba(56, 189, 248, 0.16);
-  border-color: #38bdf8;
-  color: #bae6fd;
-}
-
-.toggle-lever.engaged-warn {
-  background: rgba(239, 68, 68, 0.18);
-  border-color: #ef4444;
-  color: #fecaca;
 }
 
 .slider-group {
@@ -509,4 +419,168 @@
 
 .led-crit {
   background: #ef4444;
+}
+
+/* Bottom Handlebar Cockpit HUD Bar */
+.cockpit-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 18px;
+  background: rgba(11, 15, 23, 0.96);
+  border-top: 1px solid #2a3448;
+  backdrop-filter: blur(10px);
+}
+
+.cockpit-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cockpit-btn {
+  background: #171e2c;
+  color: #e2e8f0;
+  border: 1px solid #303c52;
+  border-radius: 8px;
+  padding: 7px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+}
+
+.cockpit-btn:hover {
+  border-color: #475569;
+}
+
+.cockpit-btn.active-gold {
+  background: rgba(250, 204, 21, 0.22);
+  border-color: #facc15;
+  color: #fef08a;
+}
+
+.cockpit-btn.active-cyan {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: #38bdf8;
+  color: #bae6fd;
+}
+
+.cockpit-btn.active-amber {
+  background: rgba(245, 158, 11, 0.25);
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+
+.cockpit-btn.active-emerald {
+  background: rgba(16, 185, 129, 0.25);
+  border-color: #10b981;
+  color: #a7f3d0;
+}
+
+.cockpit-btn.active-red {
+  background: rgba(239, 68, 68, 0.26);
+  border-color: #ef4444;
+  color: #fecaca;
+}
+
+.cockpit-btn.lock-btn.locked {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+
+.kill-btn {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.clutch-group {
+  gap: 8px;
+}
+
+.bite-bar-wrap {
+  width: 112px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bite-bar-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.bite-track {
+  height: 7px;
+  background: #0b0f17;
+  border: 1px solid #263044;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.bite-fill {
+  height: 100%;
+  background: #38bdf8;
+  transition: width 0.05s linear;
+}
+
+.throttle-group {
+  gap: 8px;
+}
+
+.throttle-meter-wrap {
+  width: 148px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.throttle-meter-track {
+  position: relative;
+  height: 9px;
+  background: #0b0f17;
+  border: 1px solid #263044;
+  border-radius: 999px;
+  overflow: visible;
+}
+
+.throttle-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10b981, #f59e0b);
+  transition: width 0.04s linear;
+}
+
+.cruise-pin {
+  position: absolute;
+  top: -4px;
+  width: 3px;
+  height: 17px;
+  background: #facc15;
+  border-radius: 2px;
+  transform: translateX(-50%);
+}
+
+.throttle-meter-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.cruise-tag {
+  color: #fde047;
+  font-size: 10px;
 }

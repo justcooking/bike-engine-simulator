@@ -1,13 +1,14 @@
 import React, { useEffect, useRef } from 'react';
-import type { EnginePreset } from '../data/engines';
-import type { MechanicalStressReport } from '../physics/stress';
-import type { SprocketMod } from '../physics/drivetrain';
+import { EnginePreset } from '../data/engines';
+import { MechanicalStressReport } from '../physics/stress';
+import { EngineRunState, SprocketMod } from '../physics/drivetrain';
 
 export interface EngineCadCanvasProps {
   preset: EnginePreset;
   crankAngleRef: React.MutableRefObject<number>;
   rpm: number;
   throttle: number;
+  runState?: EngineRunState;
   gearIndex?: number;
   speedKph?: number;
   stress?: MechanicalStressReport;
@@ -15,6 +16,8 @@ export interface EngineCadCanvasProps {
   shiftCutActive?: boolean;
   slipperClutchActive?: boolean;
   gttActive?: boolean;
+  starterInterlockBlocked?: boolean;
+  stallJoltActive?: boolean;
 }
 
 function drawGearWheel(
@@ -69,7 +72,6 @@ function drawGearWheel(
   ctx.strokeStyle = strokeColor;
   ctx.stroke();
 
-  // Inner cutout ring & spoke marker so rotation & ratio are unmistakable
   ctx.beginPath();
   ctx.arc(0, 0, Math.max(3.5, rootR * 0.52), 0, Math.PI * 2);
   ctx.fillStyle = '#0c1018';
@@ -96,6 +98,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
   crankAngleRef,
   rpm,
   throttle,
+  runState = 'RUNNING',
   gearIndex = 1,
   speedKph = 0,
   stress,
@@ -103,12 +106,15 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
   shiftCutActive = false,
   slipperClutchActive = false,
   gttActive = false,
+  starterInterlockBlocked = false,
+  stallJoltActive = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const propsRef = useRef({
     preset,
     rpm,
     throttle,
+    runState,
     gearIndex,
     speedKph,
     stress,
@@ -116,6 +122,8 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
     shiftCutActive,
     slipperClutchActive,
     gttActive,
+    starterInterlockBlocked,
+    stallJoltActive,
   });
 
   useEffect(() => {
@@ -123,6 +131,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
       preset,
       rpm,
       throttle,
+      runState,
       gearIndex,
       speedKph,
       stress,
@@ -130,11 +139,14 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
       shiftCutActive,
       slipperClutchActive,
       gttActive,
+      starterInterlockBlocked,
+      stallJoltActive,
     };
   }, [
     preset,
     rpm,
     throttle,
+    runState,
     gearIndex,
     speedKph,
     stress,
@@ -142,6 +154,8 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
     shiftCutActive,
     slipperClutchActive,
     gttActive,
+    starterInterlockBlocked,
+    stallJoltActive,
   ]);
 
   useEffect(() => {
@@ -162,7 +176,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const cssW = canvas.clientWidth || 680;
-      const cssH = 290;
+      const cssH = 296;
       if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
         canvas.width = Math.round(cssW * dpr);
         canvas.height = Math.round(cssH * dpr);
@@ -175,6 +189,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         preset: p,
         rpm: curRpm,
         throttle: curThrottle,
+        runState: curRunState,
         gearIndex: curGear,
         speedKph: curSpeed,
         stress: curStress,
@@ -182,6 +197,8 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         shiftCutActive: curCut,
         slipperClutchActive: curSlipper,
         gttActive: curGtt,
+        starterInterlockBlocked: curBlocked,
+        stallJoltActive: curStallJolt,
       } = propsRef.current;
 
       const tSec = (now - startTs) / 1000;
@@ -189,12 +206,32 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
       const pistonSpeedMps = curStress?.pistonSpeedMps ?? 0;
       const peakPistonGs = curStress?.peakPistonGs ?? 0;
 
-      // Low-frequency engine block shudder when luggingIndex > 0.35
-      const isLuggingSevere = luggingRatio > 0.35;
-      const lugFreqHz = 14 + luggingRatio * 10;
-      const shudderAmpPx = isLuggingSevere ? (luggingRatio - 0.35) * 9.5 : 0;
-      const blockShakeX = Math.sin(tSec * Math.PI * 2 * lugFreqHz) * shudderAmpPx;
-      const blockShakeY = Math.cos(tSec * Math.PI * 2 * lugFreqHz * 1.37) * shudderAmpPx * 0.65;
+      const isEngineLive = curRunState === 'RUNNING' || curRunState === 'CRANKING';
+      const isStalledOrOff = curRunState === 'STALLED' || curRunState === 'OFF';
+      const isLuggingSevere = curRunState === 'RUNNING' && luggingRatio > 0.35;
+      const isHighStress =
+        curRunState === 'RUNNING' &&
+        (pistonSpeedMps > 17 || curRpm >= p.redlineRpm * 0.85);
+      const isRevLimiter = curRunState === 'RUNNING' && curRpm >= p.redlineRpm * 0.99;
+
+      // Mount shake: 14 Hz ±3.5px lugging judder vs high-RPM ±1px micro-buzz vs stall jolt
+      let blockShakeX = 0;
+      let blockShakeY = 0;
+      let blockRotRad = 0;
+
+      if (curStallJolt) {
+        blockShakeX = Math.sin(tSec * 55) * 5.5;
+        blockShakeY = 3.2;
+        blockRotRad = -0.025;
+      } else if (isLuggingSevere) {
+        const amp = Math.min(3.5, 1.8 + (luggingRatio - 0.35) * 3.2);
+        blockShakeX = Math.sin(tSec * Math.PI * 2 * 14) * amp;
+        blockShakeY = Math.cos(tSec * Math.PI * 2 * 14 * 1.4) * amp * 0.45;
+        blockRotRad = Math.sin(tSec * Math.PI * 2 * 14) * 0.012;
+      } else if (isHighStress) {
+        blockShakeX = Math.sin(tSec * 120) * 1.0;
+        blockShakeY = Math.cos(tSec * 135) * 0.9;
+      }
 
       // Background
       ctx.fillStyle = '#0b0f17';
@@ -216,16 +253,12 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         ctx.stroke();
       }
 
-      // Split layout: left cutaway engine (~58%), right live sprocket & chain ratio visualizer (~42%)
       const splitX = Math.min(cssW * 0.58, cssW - 235);
 
-      // --- LEFT: CUTAWAY ENGINE WITH LUGGING SHUDDER & THERMAL GLOW ---
-      ctx.save();
-      ctx.translate(blockShakeX, blockShakeY);
-
+      // --- LEFT: CUTAWAY ENGINE ---
       const cylCount = Math.min(4, Math.max(1, p.cylinderCount));
       const engineCenterX = Math.max(96, splitX * 0.52);
-      const crankY = 215;
+      const crankY = 216;
       const crankRadiusPx = Math.max(16, Math.min(28, (p.strokeMm / 90) * 24));
       const rodLengthPx = crankRadiusPx * 3.1;
       const boreWidthPx =
@@ -234,25 +267,30 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
           : Math.max(22, Math.min(34, (p.boreMm / 80) * 28));
       const cylSpacingPx = boreWidthPx + 8;
 
-      const thermalHeat = Math.max(
-        0,
-        Math.min(1, ((pistonSpeedMps - 14) / 8) * 0.55 + ((peakPistonGs - 1800) / 2800) * 0.45),
-      );
-      const wallGlowColor =
-        thermalHeat > 0.65
-          ? `rgba(239, 68, 68, ${0.18 + thermalHeat * 0.42})`
-          : thermalHeat > 0.25
-            ? `rgba(245, 158, 11, ${0.12 + thermalHeat * 0.35})`
-            : 'rgba(148, 163, 184, 0.14)';
+      ctx.save();
+      ctx.translate(engineCenterX + blockShakeX, crankY + blockShakeY);
+      ctx.rotate(blockRotRad);
+      ctx.translate(-engineCenterX, -crankY);
 
-      // Engine mount brackets (show shudder travel when lugging)
+      const thermalHeat =
+        curRunState === 'RUNNING'
+          ? Math.max(
+              0,
+              Math.min(
+                1,
+                ((pistonSpeedMps - 14) / 8) * 0.55 + ((peakPistonGs - 1800) / 2800) * 0.45,
+              ),
+            )
+          : 0;
+
+      // Damped virtual rubber engine mounts
       ctx.strokeStyle = isLuggingSevere ? '#ef4444' : '#475569';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(engineCenterX - 68, crankY + 18);
-      ctx.lineTo(engineCenterX - 46, crankY + 4);
-      ctx.moveTo(engineCenterX + 68, crankY + 18);
-      ctx.lineTo(engineCenterX + 46, crankY + 4);
+      ctx.moveTo(engineCenterX - 66, crankY + 18);
+      ctx.lineTo(engineCenterX - 44, crankY + 4);
+      ctx.moveTo(engineCenterX + 66, crankY + 18);
+      ctx.lineTo(engineCenterX + 44, crankY + 4);
       ctx.stroke();
 
       const totalBankW = cylCount * cylSpacingPx + 14;
@@ -261,91 +299,121 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
       const deckHeight = crankY - crankRadiusPx - topDeckY;
 
       // Crankcase & cylinder block shell
-      ctx.fillStyle = '#121826';
-      ctx.strokeStyle = isLuggingSevere ? '#f97316' : '#334155';
+      ctx.fillStyle = isStalledOrOff ? '#0f131c' : '#121826';
+      ctx.strokeStyle = isLuggingSevere
+        ? '#f97316'
+        : isHighStress
+          ? '#ef4444'
+          : '#334155';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.roundRect(bankLeft, topDeckY, totalBankW, deckHeight + 34, 8);
       ctx.fill();
       ctx.stroke();
 
-      // Render each cylinder bore, piston, con-rod, and combustion flash
       const baseCrankDeg = crankAngleRef.current;
       for (let c = 0; c < cylCount; c++) {
-        const cx =
-          bankLeft +
-          7 +
-          cylSpacingPx * (c + 0.5);
+        const cx = bankLeft + 7 + cylSpacingPx * (c + 0.5);
         const pinOffsetDeg = p.crankPinDegrees[c] ?? c * (360 / cylCount);
         const thetaRad = (((baseCrankDeg + pinOffsetDeg) % 360) * Math.PI) / 180;
         const cycleDeg = (baseCrankDeg + (p.firingAnglesDeg[c] ?? pinOffsetDeg)) % 720;
 
-        // Bore chamber
         const boreTop = topDeckY + 14;
         const boreBottom = crankY - crankRadiusPx + 6;
-        ctx.fillStyle = '#090d14';
+        ctx.fillStyle = isStalledOrOff ? '#0b0e14' : '#090d14';
         ctx.fillRect(cx - boreWidthPx / 2, boreTop, boreWidthPx, boreBottom - boreTop);
 
-        // Cylinder-wall thermal friction gradient
-        if (thermalHeat > 0.05) {
+        // Cylinder-wall thermal friction gradient (amber -> crimson)
+        if (thermalHeat > 0.04) {
           const grad = ctx.createLinearGradient(cx, boreTop, cx, boreBottom);
-          grad.addColorStop(0, `rgba(239, 68, 68, ${0.15 + thermalHeat * 0.45})`);
-          grad.addColorStop(0.65, `rgba(245, 158, 11, ${0.1 + thermalHeat * 0.3})`);
+          grad.addColorStop(0, `rgba(239, 68, 68, ${0.18 + thermalHeat * 0.48})`);
+          grad.addColorStop(0.65, `rgba(245, 158, 11, ${0.12 + thermalHeat * 0.34})`);
           grad.addColorStop(1, 'rgba(245, 158, 11, 0.04)');
           ctx.fillStyle = grad;
           ctx.fillRect(cx - boreWidthPx / 2, boreTop, boreWidthPx, boreBottom - boreTop);
         }
 
-        ctx.strokeStyle = wallGlowColor;
+        ctx.strokeStyle =
+          thermalHeat > 0.55
+            ? 'rgba(239, 68, 68, 0.7)'
+            : thermalHeat > 0.2
+              ? 'rgba(245, 158, 11, 0.55)'
+              : 'rgba(148, 163, 184, 0.16)';
         ctx.lineWidth = 1.5;
         ctx.strokeRect(cx - boreWidthPx / 2, boreTop, boreWidthPx, boreBottom - boreTop);
 
-        // Detonation / combustion flash (erratic early amber/crimson flash when lugging)
-        const normalFiring = cycleDeg >= 0 && cycleDeg <= 48 && curRpm > 50 && !curCut;
-        const erraticDetonation =
-          isLuggingSevere &&
-          curRpm > 50 &&
-          ((cycleDeg >= 305 && cycleDeg <= 355 && Math.sin(tSec * 47 + c * 2.1) > 0.1) ||
-            (cycleDeg >= 0 && cycleDeg <= 65));
+        // Pre-ignition detonation sparks before TDC when lugging > 0.35
+        const preTdcWindow = cycleDeg >= 305 && cycleDeg <= 355;
+        const sparkCutAtLimiter =
+          isRevLimiter && Math.sin(tSec * 70 + c * 1.7) > 0.25;
 
-        if (erraticDetonation || normalFiring) {
-          const flashColor = erraticDetonation
-            ? 'rgba(239, 68, 68, 0.58)'
-            : `rgba(245, 158, 11, ${0.22 + curThrottle * 0.35})`;
-          ctx.fillStyle = flashColor;
+        if (isLuggingSevere && preTdcWindow && Math.sin(tSec * 49 + c * 2.3) > -0.15) {
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.68)';
+          ctx.fillRect(
+            cx - boreWidthPx / 2 + 2,
+            boreTop + 2,
+            boreWidthPx - 4,
+            Math.max(12, boreBottom - boreTop - 22),
+          );
+          // Jagged detonation spark bolt
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(cx - 5, boreTop + 4);
+          ctx.lineTo(cx + 3, boreTop + 10);
+          ctx.lineTo(cx - 2, boreTop + 15);
+          ctx.lineTo(cx + 6, boreTop + 21);
+          ctx.stroke();
+        } else if (curRunState === 'RUNNING' && !sparkCutAtLimiter && !curCut && cycleDeg >= 0 && cycleDeg <= 48 && curRpm > 80) {
+          ctx.fillStyle = `rgba(245, 158, 11, ${0.22 + curThrottle * 0.35})`;
           ctx.fillRect(
             cx - boreWidthPx / 2 + 2,
             boreTop + 2,
             boreWidthPx - 4,
             Math.max(10, boreBottom - boreTop - 22),
           );
+        } else if (sparkCutAtLimiter) {
+          // Dark unburnt fuel mist + orange exhaust flame pop on rev limiter cut
+          ctx.fillStyle = 'rgba(30, 41, 59, 0.65)';
+          ctx.fillRect(
+            cx - boreWidthPx / 2 + 2,
+            boreTop + 2,
+            boreWidthPx - 4,
+            Math.max(10, boreBottom - boreTop - 22),
+          );
+          ctx.fillStyle = 'rgba(249, 115, 22, 0.85)';
+          ctx.beginPath();
+          ctx.moveTo(cx + boreWidthPx / 2, boreTop + 12);
+          ctx.lineTo(cx + boreWidthPx / 2 + 14, boreTop + 8);
+          ctx.lineTo(cx + boreWidthPx / 2 + 9, boreTop + 14);
+          ctx.lineTo(cx + boreWidthPx / 2 + 16, boreTop + 18);
+          ctx.lineTo(cx + boreWidthPx / 2, boreTop + 20);
+          ctx.closePath();
+          ctx.fill();
         }
 
-        // Crankpin & slider-crank piston coordinates
         const pinX = cx + Math.sin(thetaRad) * crankRadiusPx;
         const pinY = crankY - Math.cos(thetaRad) * crankRadiusPx;
         const dx = pinX - cx;
         const clampedDx = Math.max(-rodLengthPx * 0.85, Math.min(rodLengthPx * 0.85, dx));
         const wristY = pinY - Math.sqrt(Math.max(1, rodLengthPx * rodLengthPx - clampedDx * clampedDx));
 
-        // Near-TDC G-load tensile arrows on connecting rod
-        const nearTdc = Math.cos(thetaRad) > 0.72 && curRpm > 2500;
-        if (nearTdc || peakPistonGs > 2400) {
-          const gIntensity = Math.min(1, peakPistonGs / 4000);
-          ctx.strokeStyle = `rgba(251, 146, 60, ${0.45 + gIntensity * 0.55})`;
-          ctx.lineWidth = 1.5;
+        // Pulsing crimson/amber con-rod tensile G-load arrows at TDC
+        const nearTdc = Math.cos(thetaRad) > 0.75 && curRpm > 2200;
+        if (nearTdc || peakPistonGs > 2600) {
+          ctx.strokeStyle = peakPistonGs > 3100 ? '#ef4444' : '#fb923c';
+          ctx.lineWidth = 1.6;
           const arrowX = cx + boreWidthPx / 2 + 7;
           ctx.beginPath();
           ctx.moveTo(arrowX, wristY + 12);
-          ctx.lineTo(arrowX, wristY - 6);
+          ctx.lineTo(arrowX, wristY - 7);
           ctx.moveTo(arrowX - 3.5, wristY - 2);
-          ctx.lineTo(arrowX, wristY - 6);
+          ctx.lineTo(arrowX, wristY - 7);
           ctx.lineTo(arrowX + 3.5, wristY - 2);
           ctx.stroke();
         }
 
-        // Connecting rod
-        ctx.strokeStyle = peakPistonGs > 3200 ? '#fb923c' : '#94a3b8';
+        ctx.strokeStyle = peakPistonGs > 3100 ? '#ef4444' : '#94a3b8';
         ctx.lineWidth = Math.max(3, boreWidthPx * 0.14);
         ctx.lineCap = 'round';
         ctx.beginPath();
@@ -353,9 +421,8 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         ctx.lineTo(cx, wristY);
         ctx.stroke();
 
-        // Piston crown
         const pistonH = Math.max(12, boreWidthPx * 0.34);
-        ctx.fillStyle = thermalHeat > 0.6 ? '#f97316' : '#cbd5e1';
+        ctx.fillStyle = isStalledOrOff ? '#64748b' : thermalHeat > 0.6 ? '#f97316' : '#cbd5e1';
         ctx.strokeStyle = '#0f172a';
         ctx.lineWidth = 1.2;
         ctx.beginPath();
@@ -369,8 +436,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         ctx.fill();
         ctx.stroke();
 
-        // Crank web & pin
-        ctx.strokeStyle = p.accentColor;
+        ctx.strokeStyle = isStalledOrOff ? '#475569' : p.accentColor;
         ctx.lineWidth = 2.5;
         ctx.beginPath();
         ctx.moveTo(cx, crankY);
@@ -383,7 +449,6 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         ctx.fill();
       }
 
-      // Crankshaft journal line
       ctx.beginPath();
       ctx.arc(engineCenterX, crankY, 7, 0, Math.PI * 2);
       ctx.fillStyle = '#1e293b';
@@ -392,46 +457,73 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      // Lugging / Knock HUD callout inside cutaway
-      if (isLuggingSevere) {
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.2)';
+      // Status / warning banner inside left cutaway
+      if (curBlocked) {
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(10, 10, splitX - 20, 24, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fde68a';
+        ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText('PULL CLUTCH [SPACE] OR SHIFT TO [N] TO START', 16, 25);
+      } else if (curRunState === 'STALLED') {
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.24)';
         ctx.strokeStyle = '#ef4444';
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.roundRect(12, 12, splitX - 24, 24, 6);
+        ctx.roundRect(10, 10, splitX - 20, 24, 6);
         ctx.fill();
         ctx.stroke();
-
         ctx.fillStyle = '#fecaca';
-        ctx.font = '700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textAlign = 'left';
-        ctx.fillText(
-          `KNOCK / SHUDDER (${Math.round(luggingRatio * 100)}%) · G${curGear} @ ${curSpeed.toFixed(0)} km/h`,
-          20,
-          28,
-        );
-      } else if (thermalHeat > 0.35) {
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
+        ctx.fillText('STALLED — HOLD [SPACE] CLUTCH + HOLD [E] STARTER', 16, 25);
+      } else if (isLuggingSevere) {
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
+        ctx.strokeStyle = '#ef4444';
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.roundRect(12, 12, splitX - 24, 24, 6);
+        ctx.roundRect(10, 10, splitX - 20, 24, 6);
         ctx.fill();
         ctx.stroke();
-
-        ctx.fillStyle = '#fde68a';
-        ctx.font = '700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#fecaca';
+        ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textAlign = 'left';
-        ctx.fillText(
-          `THERMAL / INERTIA · ${pistonSpeedMps.toFixed(1)} m/s · ${Math.round(peakPistonGs).toLocaleString()}G`,
-          20,
-          28,
-        );
+        ctx.fillText('LUGGING — DOWNSHIFT [A] OR INCREASE THROTTLE [W]', 16, 25);
       }
+
+      // Cockpit OIL & CHECK / STALL warning lamps at bottom-left of cutaway
+      const oilLit = curRunState === 'STALLED' || curRunState === 'OFF' || (curRunState === 'RUNNING' && curRpm < 650);
+      const checkLit = curRunState === 'STALLED' || isLuggingSevere || isRevLimiter;
+
+      ctx.fillStyle = oilLit ? 'rgba(239, 68, 68, 0.3)' : 'rgba(30, 41, 59, 0.5)';
+      ctx.strokeStyle = oilLit ? '#ef4444' : '#334155';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(12, cssH - 32, 54, 20, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = oilLit ? '#fecaca' : '#64748b';
+      ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('OIL', 39, cssH - 19);
+
+      ctx.fillStyle = checkLit ? 'rgba(245, 158, 11, 0.28)' : 'rgba(30, 41, 59, 0.5)';
+      ctx.strokeStyle = checkLit ? '#f59e0b' : '#334155';
+      ctx.beginPath();
+      ctx.roundRect(74, cssH - 32, 92, 20, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = checkLit ? '#fde68a' : '#64748b';
+      ctx.fillText(curRunState === 'STALLED' ? 'CHECK / STALL' : 'CHECK ENGINE', 120, cssH - 19);
 
       ctx.restore();
 
-      // Divider between cutaway and final-drive sprocket visualizer
+      // Divider
       ctx.strokeStyle = '#1e293b';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -439,7 +531,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
       ctx.lineTo(splitX, cssH - 12);
       ctx.stroke();
 
-      // --- RIGHT: LIVE FRONT & REAR SPROCKET RATIO VISUALIZER ---
+      // --- RIGHT: LIVE SPROCKET & CHAIN WHIP VISUALIZER ---
       const frontDelta = Math.max(-2, Math.min(2, Math.round(curMod.frontDelta)));
       const rearDelta = Math.max(-5, Math.min(5, Math.round(curMod.rearDelta)));
       const frontTeeth = Math.max(8, p.transmission.frontSprocketTeeth + frontDelta);
@@ -448,44 +540,38 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
 
       const gearIndexClamped = Math.max(0, Math.min(p.transmission.gears.length, curGear));
       const activeGearRatio =
-        gearIndexClamped <= 0
-          ? 0
-          : p.transmission.gears[gearIndexClamped - 1] ?? 1;
+        gearIndexClamped <= 0 ? 0 : p.transmission.gears[gearIndexClamped - 1] ?? 1;
       const overallRatio =
         activeGearRatio > 0 ? p.transmission.primaryRatio * activeGearRatio * finalRatio : 0;
 
-      // Angular velocity coupling: crank angle -> countershaft -> front sprocket -> rear sprocket
       const crankRad = (baseCrankDeg * Math.PI) / 180;
       const frontSprocketRad =
-        overallRatio > 0
+        overallRatio > 0 && isEngineLive
           ? crankRad / Math.max(0.4, p.transmission.primaryRatio * activeGearRatio)
-          : (curSpeed * 1000) / 3600 / Math.max(0.25, p.chassis.tireCircumferenceM / (2 * Math.PI)) * finalRatio;
+          : ((curSpeed * 1000) / 3600 / Math.max(0.25, p.chassis.tireCircumferenceM / (2 * Math.PI))) *
+            finalRatio;
       const rearSprocketRad =
-        overallRatio > 0
+        overallRatio > 0 && isEngineLive
           ? crankRad / Math.max(0.5, overallRatio)
           : frontSprocketRad / Math.max(0.4, finalRatio);
 
-      // Radius scales visibly with tooth count so 35T vs 42T/43T is immediately obvious
       const frontRadiusPx = Math.max(13, Math.min(24, frontTeeth * 1.25));
       const rearRadiusPx = Math.max(26, Math.min(54, rearTeeth * 1.15));
 
       const rightCenterX = splitX + (cssW - splitX) * 0.5;
       const frontX = rightCenterX - 42;
-      const frontY = 126;
+      const frontY = 128;
       const rearX = rightCenterX + 46;
-      const rearY = 166;
+      const rearY = 168;
 
-      // Chain whip oscillation indicator when lugging under load
-      const chainWhipPx = isLuggingSevere ? Math.sin(tSec * 36) * (2.5 + luggingRatio * 5) : 0;
+      const chainWhipPx = isLuggingSevere ? Math.sin(tSec * 42) * (3.5 + luggingRatio * 5.5) : 0;
 
-      // Chain runs between front and rear sprockets
       ctx.save();
       ctx.strokeStyle = isLuggingSevere ? '#f59e0b' : '#64748b';
       ctx.lineWidth = 2;
       ctx.setLineDash([5, 4]);
       ctx.lineDashOffset = -((frontSprocketRad * frontRadiusPx) % 9);
 
-      // Top chain span (with chain whip bow when lugging)
       const midChainX = (frontX + rearX) * 0.5;
       const midChainY = (frontY - frontRadiusPx + (rearY - rearRadiusPx)) * 0.5 - chainWhipPx;
       ctx.beginPath();
@@ -493,7 +579,6 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
       ctx.quadraticCurveTo(midChainX, midChainY, rearX, rearY - rearRadiusPx);
       ctx.stroke();
 
-      // Bottom chain span (with slack/whip)
       const botMidY = (frontY + frontRadiusPx + (rearY + rearRadiusPx)) * 0.5 + chainWhipPx;
       ctx.beginPath();
       ctx.moveTo(frontX, frontY + frontRadiusPx);
@@ -511,7 +596,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         '#38bdf8',
         '#162438',
         `FRONT ${frontTeeth}T`,
-        chainWhipPx * 0.4,
+        chainWhipPx * 0.45,
       );
 
       drawGearWheel(
@@ -524,7 +609,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         p.accentColor,
         '#1f1916',
         `REAR ${rearTeeth}T`,
-        chainWhipPx * 0.2,
+        chainWhipPx * 0.25,
       );
 
       ctx.fillStyle = '#e2e8f0';
@@ -536,10 +621,14 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         28,
       );
 
-      if (isLuggingSevere) {
+      if (curRunState === 'CRANKING') {
+        ctx.fillStyle = '#fde047';
+        ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText('STARTER MOTOR CRANKING...', rightCenterX, 45);
+      } else if (isLuggingSevere) {
         ctx.fillStyle = '#fbbf24';
         ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillText(`CHAIN WHIP ±${Math.abs(chainWhipPx).toFixed(1)}px`, rightCenterX, 44);
+        ctx.fillText(`CHAIN WHIP ±${Math.abs(chainWhipPx).toFixed(1)}px`, rightCenterX, 45);
       }
 
       if (curSlipper || curGtt || curCut) {
@@ -547,7 +636,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
           ? 'SLIPPER CLUTCH ACTIVE'
           : curGtt
             ? 'GTT CRAWL ASSIST'
-            : '90ms SHIFT CUT';
+            : '75ms SHIFT CUT';
         ctx.fillStyle = curSlipper ? '#fca5a5' : curGtt ? '#6ee7b7' : '#7dd3fc';
         ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillText(tag, rightCenterX, cssH - 12);
@@ -564,7 +653,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
   return (
     <canvas
       ref={canvasRef}
-      style={{ width: '100%', height: '290px', display: 'block', borderRadius: '8px' }}
+      style={{ width: '100%', height: '296px', display: 'block', borderRadius: '8px' }}
     />
   );
 };

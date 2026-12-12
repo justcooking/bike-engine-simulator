@@ -6,11 +6,13 @@ import { OscilloscopeCanvas } from './components/OscilloscopeCanvas';
 import { GearingSawtoothChart } from './components/charts/GearingSawtoothChart';
 import { DynoCurveChart } from './components/charts/DynoCurveChart';
 import { EngineAudioController } from './audio/EngineAudioController';
+import { useRiderControls } from './hooks/useRiderControls';
 import {
   applyGearShift,
   computeCoupledRpm,
   DrivetrainControls,
   DrivetrainMode,
+  EngineRunState,
   getEffectiveSprockets,
   getOverallRatio,
   SprocketMod,
@@ -20,7 +22,10 @@ import { evaluateMechanicalStress, MechanicalStressReport } from './physics/stre
 import './App.css';
 
 interface TelemetrySnapshot {
+  runState: EngineRunState;
   rpm: number;
+  throttle: number;
+  clutchEngagement: number;
   speedKph: number;
   netAccelMps2: number;
   engineTorqueNm: number;
@@ -29,10 +34,10 @@ interface TelemetrySnapshot {
   overallRatio: number;
   coupledRpm: number;
   wheelRps: number;
-  isStalled: boolean;
   shiftCutActive: boolean;
   slipperClutchActive: boolean;
   gttActive: boolean;
+  starterInterlockBlocked: boolean;
   stress: MechanicalStressReport;
 }
 
@@ -100,6 +105,9 @@ function buildInitialTelemetry(
   controls: DrivetrainControls,
   rpm: number,
   speedMps: number,
+  throttle: number,
+  clutchEngagement: number,
+  runState: EngineRunState,
 ): TelemetrySnapshot {
   const { wheelRps, overallRatio, coupledRpm } = computeCoupledRpm(
     preset,
@@ -111,15 +119,18 @@ function buildInitialTelemetry(
   const stress = evaluateMechanicalStress({
     preset,
     rpm,
-    throttle: controls.throttle,
+    throttle,
     gearIndex: controls.gearIndex,
     inclinePct: controls.inclinePct,
     speedKph,
-    isStalled: false,
+    isStalled: runState === 'STALLED' || runState === 'OFF',
   });
 
   return {
+    runState,
     rpm,
+    throttle,
+    clutchEngagement,
     speedKph,
     netAccelMps2: 0,
     engineTorqueNm: 0,
@@ -128,10 +139,10 @@ function buildInitialTelemetry(
     overallRatio,
     coupledRpm,
     wheelRps,
-    isStalled: false,
     shiftCutActive: false,
     slipperClutchActive: false,
     gttActive: false,
+    starterInterlockBlocked: false,
     stress,
   };
 }
@@ -145,19 +156,14 @@ export function App() {
 
   const [mode, setMode] = useState<DrivetrainMode>('ROAD_DYNO');
   const [gearIndex, setGearIndex] = useState<number>(1);
-  const [clutchHeld, setClutchHeld] = useState<boolean>(false);
-  const [rearBrakeHeld, setRearBrakeHeld] = useState<boolean>(false);
-  const [throttle, setThrottle] = useState<number>(0.22);
   const [inclinePct, setInclinePct] = useState<number>(0);
   const [sprocketMod, setSprocketMod] = useState<SprocketMod>({ frontDelta: 0, rearDelta: 0 });
   const [muted, setMuted] = useState<boolean>(false);
+  const [stallJoltActive, setStallJoltActive] = useState<boolean>(false);
 
   const controlsRef = useRef<DrivetrainControls>({
     mode: 'ROAD_DYNO',
     gearIndex: 1,
-    clutchHeld: false,
-    rearBrakeHeld: false,
-    throttle: 0.22,
     inclinePct: 0,
     sprocketMod: { frontDelta: 0, rearDelta: 0 },
   });
@@ -166,29 +172,34 @@ export function App() {
     controlsRef.current = {
       mode,
       gearIndex,
-      clutchHeld,
-      rearBrakeHeld,
-      throttle,
       inclinePct,
       sprocketMod,
     };
-  }, [mode, gearIndex, clutchHeld, rearBrakeHeld, throttle, inclinePct, sprocketMod]);
+  }, [mode, gearIndex, inclinePct, sprocketMod]);
 
   const crankAngleRef = useRef<number>(0);
   const rpmRef = useRef<number>(preset.idleRpm);
-  const throttleRef = useRef<number>(0.22);
+  const throttleRef = useRef<number>(0);
+  const clutchEngagementRef = useRef<number>(1);
   const speedMpsRef = useRef<number>(0);
-  const isStalledRef = useRef<boolean>(false);
+  const runStateRef = useRef<EngineRunState>('RUNNING');
+  const crankTimerRef = useRef<number>(0);
+  const flareTimerRef = useRef<number>(0);
   const shiftCutTimerRef = useRef<number>(0);
   const slipperTimerRef = useRef<number>(0);
+  const kickbackAngleRef = useRef<number>(0);
   const audioRef = useRef<EngineAudioController | null>(null);
 
-  useEffect(() => {
-    throttleRef.current = throttle;
-  }, [throttle]);
-
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() =>
-    buildInitialTelemetry(preset, controlsRef.current, preset.idleRpm, 0),
+    buildInitialTelemetry(
+      preset,
+      controlsRef.current,
+      preset.idleRpm,
+      0,
+      0,
+      1,
+      'RUNNING',
+    ),
   );
 
   const ensureAudio = useCallback(() => {
@@ -198,6 +209,61 @@ export function App() {
     }
     audioRef.current.start();
   }, [muted]);
+
+  const shiftToGear = useCallback(
+    (targetGear: number) => {
+      ensureAudio();
+      const maxGear = preset.transmission.gears.length;
+      const clampedTarget = Math.max(0, Math.min(maxGear, targetGear));
+      const res = applyGearShift(
+        preset,
+        controlsRef.current.gearIndex,
+        clampedTarget,
+        rpmRef.current,
+        speedMpsRef.current,
+        controlsRef.current.sprocketMod,
+        runStateRef.current,
+      );
+      setGearIndex(res.gearIndex);
+      rpmRef.current = res.rpm;
+      runStateRef.current = res.runState;
+      shiftCutTimerRef.current = res.shiftCutTimerSec;
+      slipperTimerRef.current = res.slipperActiveTimerSec;
+    },
+    [ensureAudio, preset],
+  );
+
+  const handleUpshift = useCallback(() => {
+    const current = controlsRef.current.gearIndex;
+    const maxGear = preset.transmission.gears.length;
+    shiftToGear(Math.min(maxGear, current + 1));
+  }, [preset.transmission.gears.length, shiftToGear]);
+
+  const handleDownshift = useCallback(() => {
+    const current = controlsRef.current.gearIndex;
+    shiftToGear(Math.max(0, current - 1));
+  }, [shiftToGear]);
+
+  const handleNeutral = useCallback(() => {
+    shiftToGear(0);
+  }, [shiftToGear]);
+
+  const handleKillswitch = useCallback(() => {
+    ensureAudio();
+    runStateRef.current = 'OFF';
+    flareTimerRef.current = 0;
+    crankTimerRef.current = 0;
+    kickbackAngleRef.current = -11;
+    audioRef.current?.triggerStallClunk();
+  }, [ensureAudio]);
+
+  const rider = useRiderControls({
+    onUpshift: handleUpshift,
+    onDownshift: handleDownshift,
+    onNeutral: handleNeutral,
+    onKillswitch: handleKillswitch,
+    onFirstInteraction: ensureAudio,
+  });
 
   const applyScenario = useCallback(
     (scenario: ScenarioPreset) => {
@@ -221,126 +287,82 @@ export function App() {
       const nextControls: DrivetrainControls = {
         mode: scenario.mode,
         gearIndex: clampedGear,
-        clutchHeld: false,
-        rearBrakeHeld: false,
-        throttle: scenario.throttle,
         inclinePct: scenario.inclinePct,
         sprocketMod: scenario.sprocketMod,
       };
 
+      rider.clearThrottleLock();
       setSelectedEngineId(targetPreset.id);
       setMode(scenario.mode);
       setGearIndex(clampedGear);
-      setClutchHeld(false);
-      setRearBrakeHeld(false);
-      setThrottle(scenario.throttle);
-      throttleRef.current = scenario.throttle;
       setInclinePct(scenario.inclinePct);
       setSprocketMod(scenario.sprocketMod);
       controlsRef.current = nextControls;
 
       rpmRef.current = initialRpm;
+      throttleRef.current = scenario.throttle;
+      clutchEngagementRef.current = 1;
       speedMpsRef.current = speedMps;
-      isStalledRef.current = false;
+      runStateRef.current = 'RUNNING';
+      crankTimerRef.current = 0;
+      flareTimerRef.current = 0;
       shiftCutTimerRef.current = 0;
       slipperTimerRef.current = 0;
+      kickbackAngleRef.current = 0;
+      setStallJoltActive(false);
 
-      setTelemetry(buildInitialTelemetry(targetPreset, nextControls, initialRpm, speedMps));
-    },
-    [ensureAudio],
-  );
-
-  const handleSelectEngine = useCallback((nextId: string) => {
-    const nextPreset = ENGINE_PRESETS.find((e) => e.id === nextId) ?? ENGINE_PRESETS[0];
-    setSelectedEngineId(nextPreset.id);
-    const maxGear = nextPreset.transmission.gears.length;
-    setGearIndex((prev) => (prev > maxGear ? maxGear : prev));
-    setSprocketMod({ frontDelta: 0, rearDelta: 0 });
-    rpmRef.current = nextPreset.idleRpm;
-    speedMpsRef.current = 0;
-    isStalledRef.current = false;
-    shiftCutTimerRef.current = 0;
-    slipperTimerRef.current = 0;
-    setTelemetry(buildInitialTelemetry(nextPreset, controlsRef.current, nextPreset.idleRpm, 0));
-  }, []);
-
-  const shiftToGear = useCallback(
-    (targetGear: number) => {
-      ensureAudio();
-      const maxGear = preset.transmission.gears.length;
-      const clampedTarget = Math.max(0, Math.min(maxGear, targetGear));
-      const res = applyGearShift(
-        preset,
-        controlsRef.current.gearIndex,
-        clampedTarget,
-        rpmRef.current,
-        speedMpsRef.current,
-        controlsRef.current.sprocketMod,
-        isStalledRef.current,
+      setTelemetry(
+        buildInitialTelemetry(
+          targetPreset,
+          nextControls,
+          initialRpm,
+          speedMps,
+          scenario.throttle,
+          1,
+          'RUNNING',
+        ),
       );
-      setGearIndex(res.gearIndex);
-      rpmRef.current = res.rpm;
-      isStalledRef.current = res.isStalled;
-      shiftCutTimerRef.current = res.shiftCutTimerSec;
-      slipperTimerRef.current = res.slipperActiveTimerSec;
     },
-    [ensureAudio, preset],
+    [ensureAudio, rider],
   );
 
-  const handleUpshift = useCallback(() => {
-    const current = controlsRef.current.gearIndex;
-    const maxGear = preset.transmission.gears.length;
-    shiftToGear(Math.min(maxGear, current + 1));
-  }, [preset.transmission.gears.length, shiftToGear]);
-
-  const handleDownshift = useCallback(() => {
-    const current = controlsRef.current.gearIndex;
-    shiftToGear(Math.max(0, current - 1));
-  }, [shiftToGear]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) {
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        handleUpshift();
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        handleDownshift();
-      } else if (e.key === 'w' || e.key === 'W') {
-        ensureAudio();
-        setThrottle((prev) => Math.min(1, Number((prev + 0.08).toFixed(2))));
-      } else if (e.key === 'c' || e.key === 'C') {
-        setClutchHeld(true);
-      } else if (e.key === 'b' || e.key === 'B') {
-        setRearBrakeHeld(true);
-      } else if (e.key >= '0' && e.key <= '9') {
-        const digit = Number(e.key);
-        const nextThrottle = digit === 0 ? 0 : digit / 9;
-        setThrottle(nextThrottle);
-      }
-    };
-
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'c' || e.key === 'C') {
-        setClutchHeld(false);
-      } else if (e.key === 'b' || e.key === 'B') {
-        setRearBrakeHeld(false);
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [ensureAudio, handleDownshift, handleUpshift]);
+  const handleSelectEngine = useCallback(
+    (nextId: string) => {
+      const nextPreset = ENGINE_PRESETS.find((e) => e.id === nextId) ?? ENGINE_PRESETS[0];
+      rider.clearThrottleLock();
+      setSelectedEngineId(nextPreset.id);
+      const maxGear = nextPreset.transmission.gears.length;
+      setGearIndex((prev) => (prev > maxGear ? maxGear : prev));
+      setSprocketMod({ frontDelta: 0, rearDelta: 0 });
+      rpmRef.current = nextPreset.idleRpm;
+      throttleRef.current = 0;
+      clutchEngagementRef.current = 1;
+      speedMpsRef.current = 0;
+      runStateRef.current = 'RUNNING';
+      crankTimerRef.current = 0;
+      flareTimerRef.current = 0;
+      shiftCutTimerRef.current = 0;
+      slipperTimerRef.current = 0;
+      kickbackAngleRef.current = 0;
+      setStallJoltActive(false);
+      setTelemetry(
+        buildInitialTelemetry(
+          nextPreset,
+          controlsRef.current,
+          nextPreset.idleRpm,
+          0,
+          0,
+          1,
+          'RUNNING',
+        ),
+      );
+    },
+    [rider],
+  );
 
   useEffect(() => {
     let rafId = 0;
+    let joltTimeoutId = 0;
     let lastTime = performance.now();
     let uiAccumulator = 0;
 
@@ -352,22 +374,49 @@ export function App() {
       const step = stepDrivetrainPhysics({
         preset,
         controls: controlsRef.current,
+        riderInput: rider.stateRef.current,
         dt,
+        currentThrottle: throttleRef.current,
+        currentClutchEngagement: clutchEngagementRef.current,
         currentRpm: rpmRef.current,
         currentSpeedMps: speedMpsRef.current,
-        isStalled: isStalledRef.current,
+        runState: runStateRef.current,
+        crankTimerSec: crankTimerRef.current,
+        flareTimerSec: flareTimerRef.current,
         shiftCutTimerSec: shiftCutTimerRef.current,
         slipperActiveTimerSec: slipperTimerRef.current,
+        kickbackAngleDeg: kickbackAngleRef.current,
+        stallEventTriggered: false,
       });
 
+      if (step.stallEventOccurred) {
+        rider.clearThrottleLock();
+        setStallJoltActive(true);
+        window.clearTimeout(joltTimeoutId);
+        joltTimeoutId = window.setTimeout(() => setStallJoltActive(false), 380);
+      }
+
+      runStateRef.current = step.runState;
       rpmRef.current = step.rpm;
+      throttleRef.current = step.throttle;
+      clutchEngagementRef.current = step.clutchEngagement;
       speedMpsRef.current = step.speedMps;
-      isStalledRef.current = step.isStalled;
+      crankTimerRef.current = step.crankTimerSec;
+      flareTimerRef.current = step.flareTimerSec;
       shiftCutTimerRef.current = step.shiftCutTimerSec;
       slipperTimerRef.current = step.slipperActiveTimerSec;
+      kickbackAngleRef.current = step.kickbackAngleDeg;
 
-      const degPerSec = (step.rpm / 60) * 360;
-      crankAngleRef.current = (crankAngleRef.current + degPerSec * dt) % 720;
+      if (step.runState === 'RUNNING' || step.runState === 'CRANKING') {
+        const degPerSec = (step.rpm / 60) * 360;
+        crankAngleRef.current = (crankAngleRef.current + degPerSec * dt) % 720;
+      } else if (step.rpm > 0) {
+        const degPerSec = (step.rpm / 60) * 360;
+        crankAngleRef.current = (crankAngleRef.current + degPerSec * dt) % 720;
+      } else if (Math.abs(step.kickbackAngleDeg) > 0.05) {
+        // Compression kickback bounce off TDC (-10° to -16°)
+        crankAngleRef.current = (720 + (crankAngleRef.current % 720) + step.kickbackAngleDeg * dt * 8) % 720;
+      }
 
       const stress = evaluateMechanicalStress({
         preset,
@@ -376,7 +425,7 @@ export function App() {
         gearIndex: controlsRef.current.gearIndex,
         inclinePct: controlsRef.current.inclinePct,
         speedKph: step.speedKph,
-        isStalled: step.isStalled,
+        isStalled: step.runState === 'STALLED' || step.runState === 'OFF',
       });
 
       audioRef.current?.update({
@@ -385,16 +434,21 @@ export function App() {
         cylinderCount: preset.cylinderCount,
         strokeCycles: preset.strokeCycles,
         baseToneHz: preset.exhaustToneHz,
-        isStalled: step.isStalled,
+        runState: step.runState,
+        crankTimerSec: step.crankTimerSec,
         luggingIndexPct: stress.luggingIndexPct,
         shiftCutActive: step.shiftCutActive,
+        stallEventOccurred: step.stallEventOccurred,
       });
 
       uiAccumulator += dt;
       if (uiAccumulator >= 0.032) {
         uiAccumulator = 0;
         setTelemetry({
+          runState: step.runState,
           rpm: step.rpm,
+          throttle: step.throttle,
+          clutchEngagement: step.clutchEngagement,
           speedKph: step.speedKph,
           netAccelMps2: step.netAccelMps2,
           engineTorqueNm: step.engineTorqueNm,
@@ -403,10 +457,10 @@ export function App() {
           overallRatio: step.overallRatio,
           coupledRpm: step.coupledRpm,
           wheelRps: step.wheelRps,
-          isStalled: step.isStalled,
           shiftCutActive: step.shiftCutActive,
           slipperClutchActive: step.slipperClutchActive,
           gttActive: step.gttActive,
+          starterInterlockBlocked: step.starterInterlockBlocked,
           stress,
         });
       }
@@ -417,9 +471,10 @@ export function App() {
     rafId = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(rafId);
+      window.clearTimeout(joltTimeoutId);
       audioRef.current?.stop();
     };
-  }, [preset]);
+  }, [preset, rider]);
 
   const toggleMute = () => {
     ensureAudio();
@@ -435,14 +490,18 @@ export function App() {
   const pistonShearGaugePct = Math.min(100, (telemetry.stress.pistonSpeedMps / 24) * 100);
   const rodInertiaGaugePct = Math.min(100, (telemetry.stress.peakPistonGs / 4500) * 100);
   const luggingPct = telemetry.stress.luggingIndexPct;
-  const shouldFlashDownshift = luggingPct > 35 && gearIndex > 1;
+  const shouldFlashDownshift =
+    telemetry.runState === 'RUNNING' && luggingPct > 35 && gearIndex > 1;
+
+  const frictionBitePct = Math.round((1 - telemetry.clutchEngagement) * 100);
+  const clutchEngagedPct = Math.round(telemetry.clutchEngagement * 100);
 
   return (
     <div className="lab-shell" onPointerDown={ensureAudio}>
       <header className="lab-header">
         <div>
           <p className="eyebrow">POWERTRAIN &amp; DYNAMICS SIMULATION LAB</p>
-          <h1>Stroke &amp; Firing — Coupled Gearbox &amp; 3-Axis Stress Analyzer</h1>
+          <h1>Stroke &amp; Firing — Coupled Gearbox, Clutch &amp; Stress Lab</h1>
         </div>
         <div className="header-controls">
           <div className="mode-toggle" role="group" aria-label="Simulation Mode">
@@ -497,9 +556,15 @@ export function App() {
 
       <section className="telemetry-strip tabular-nums">
         <div className="metric-card">
-          <span className="metric-label">Engine Speed</span>
+          <span className="metric-label">Engine State &amp; Speed</span>
           <strong className="metric-value">
-            {telemetry.isStalled ? 'STALLED' : `${Math.round(telemetry.rpm)} RPM`}
+            {telemetry.runState === 'STALLED'
+              ? 'STALLED'
+              : telemetry.runState === 'OFF'
+                ? 'ENGINE OFF'
+                : telemetry.runState === 'CRANKING'
+                  ? `CRANKING · ${Math.round(telemetry.rpm)} RPM`
+                  : `${Math.round(telemetry.rpm)} RPM`}
           </strong>
           <span className="metric-sub">
             Redline {preset.redlineRpm} · Coupled {Math.round(telemetry.coupledRpm)} RPM
@@ -537,13 +602,19 @@ export function App() {
             {shouldFlashDownshift && (
               <span className="badge badge-flash-downshift">DOWNSHIFT!</span>
             )}
+            {telemetry.starterInterlockBlocked && (
+              <span className="badge badge-warn">PULL CLUTCH [SPACE] OR [N]</span>
+            )}
             {telemetry.slipperClutchActive && (
               <span className="badge badge-warn">SLIPPER CLUTCH ACTIVE</span>
             )}
             {telemetry.gttActive && <span className="badge badge-ok">GTT ANTI-STALL</span>}
-            {telemetry.shiftCutActive && <span className="badge badge-info">90ms SHIFT CUT</span>}
-            {clutchHeld && <span className="badge badge-muted">CLUTCH HELD</span>}
-            {rearBrakeHeld && <span className="badge badge-warn">REAR BRAKE</span>}
+            {telemetry.shiftCutActive && <span className="badge badge-info">75ms SHIFT CUT</span>}
+            {rider.lockedThrottleUi > 0.01 && (
+              <span className="badge badge-ok">
+                CRUISE LOCKED @ {Math.round(rider.lockedThrottleUi * 100)}%
+              </span>
+            )}
           </div>
         </div>
       </section>
@@ -561,7 +632,8 @@ export function App() {
               preset={preset}
               crankAngleRef={crankAngleRef}
               rpm={telemetry.rpm}
-              throttle={throttle}
+              throttle={telemetry.throttle}
+              runState={telemetry.runState}
               gearIndex={gearIndex}
               speedKph={telemetry.speedKph}
               stress={telemetry.stress}
@@ -569,6 +641,8 @@ export function App() {
               shiftCutActive={telemetry.shiftCutActive}
               slipperClutchActive={telemetry.slipperClutchActive}
               gttActive={telemetry.gttActive}
+              starterInterlockBlocked={telemetry.starterInterlockBlocked}
+              stallJoltActive={stallJoltActive}
             />
           </div>
 
@@ -579,7 +653,7 @@ export function App() {
               throttleRef={throttleRef}
               gearIndex={gearIndex}
               sprocketMod={sprocketMod}
-              isStalled={telemetry.isStalled}
+              isStalled={telemetry.runState !== 'RUNNING'}
             />
           </div>
 
@@ -610,7 +684,7 @@ export function App() {
                 preset={preset}
                 crankAngleRef={crankAngleRef}
                 rpm={telemetry.rpm}
-                throttle={throttle}
+                throttle={telemetry.throttle}
               />
             </div>
           </div>
@@ -681,86 +755,7 @@ export function App() {
           </div>
 
           <div className="panel tabular-nums">
-            <h2>Cockpit &amp; Gearbox Controls</h2>
-            <p className="hint-text">
-              Keys: <code>↑</code> Upshift · <code>↓</code> Downshift · <code>W</code> Throttle ·{' '}
-              <code>C</code> Clutch · <code>B</code> Brake · <code>0–9</code> Throttle
-            </p>
-
-            <div className="gear-selector-wrap">
-              <div className="gear-buttons">
-                <button
-                  type="button"
-                  className={`gear-btn ${gearIndex === 0 ? 'selected' : ''}`}
-                  onClick={() => shiftToGear(0)}
-                >
-                  N
-                </button>
-                {Array.from({ length: gearCount }, (_, idx) => idx + 1).map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    className={`gear-btn ${gearIndex === g ? 'selected' : ''}`}
-                    onClick={() => shiftToGear(g)}
-                  >
-                    {g}
-                  </button>
-                ))}
-              </div>
-              <div className="shift-step-buttons">
-                <button type="button" className="secondary-btn" onClick={handleDownshift}>
-                  ↓ Downshift
-                </button>
-                <button type="button" className="secondary-btn" onClick={handleUpshift}>
-                  ↑ Upshift
-                </button>
-              </div>
-            </div>
-
-            <div className="lever-row">
-              <button
-                type="button"
-                className={`toggle-lever ${clutchHeld ? 'engaged' : ''}`}
-                onPointerDown={() => {
-                  ensureAudio();
-                  setClutchHeld(true);
-                }}
-                onPointerUp={() => setClutchHeld(false)}
-                onPointerLeave={() => setClutchHeld(false)}
-                onClick={() => setClutchHeld((v) => !v)}
-              >
-                Clutch (C): {clutchHeld ? 'PULLED' : 'ENGAGED'}
-              </button>
-              <button
-                type="button"
-                className={`toggle-lever ${rearBrakeHeld ? 'engaged-warn' : ''}`}
-                onPointerDown={() => {
-                  ensureAudio();
-                  setRearBrakeHeld(true);
-                }}
-                onPointerUp={() => setRearBrakeHeld(false)}
-                onPointerLeave={() => setRearBrakeHeld(false)}
-                onClick={() => setRearBrakeHeld((v) => !v)}
-              >
-                Rear Brake (B): {rearBrakeHeld ? 'APPLIED' : 'RELEASED'}
-              </button>
-            </div>
-
-            <div className="slider-group">
-              <label htmlFor="throttle-slider">
-                <span>Throttle (W / 0–9)</span>
-                <strong>{Math.round(throttle * 100)}%</strong>
-              </label>
-              <input
-                id="throttle-slider"
-                type="range"
-                min={0}
-                max={100}
-                value={Math.round(throttle * 100)}
-                onChange={(e) => setThrottle(Number(e.target.value) / 100)}
-              />
-            </div>
-
+            <h2>Road Grade &amp; Live Sprocket Mod</h2>
             <div className="slider-group">
               <label htmlFor="incline-slider">
                 <span>Hill Grade</span>
@@ -776,11 +771,9 @@ export function App() {
                 onChange={(e) => setInclinePct(Number(e.target.value))}
               />
             </div>
-          </div>
 
-          <div className="panel tabular-nums">
             <div className="panel-head-inline">
-              <h2>Live Sprocket Mod</h2>
+              <h3>Sprocket Teeth</h3>
               <button
                 type="button"
                 className="link-btn"
@@ -836,6 +829,124 @@ export function App() {
           </div>
         </aside>
       </main>
+
+      {/* Bottom Interactive Handlebar Cockpit HUD Bar */}
+      <footer className="cockpit-bar tabular-nums" aria-label="Handlebar Cockpit Controls">
+        <div className="cockpit-group">
+          <button
+            type="button"
+            className={`cockpit-btn starter-btn ${rider.starterHeldUi ? 'active-gold' : ''}`}
+            onPointerDown={() => rider.setStarterHold(true)}
+            onPointerUp={() => rider.setStarterHold(false)}
+            onPointerLeave={() => rider.setStarterHold(false)}
+          >
+            [E] Starter
+          </button>
+          <button
+            type="button"
+            className="cockpit-btn kill-btn"
+            onClick={rider.triggerKillswitch}
+          >
+            [K] Kill
+          </button>
+        </div>
+
+        <div className="cockpit-group clutch-group">
+          <button
+            type="button"
+            className={`cockpit-btn ${rider.clutchPulledUi ? 'active-cyan' : ''}`}
+            onPointerDown={() => rider.setClutchPulledHold(true)}
+            onPointerUp={() => rider.setClutchPulledHold(false)}
+            onPointerLeave={() => rider.setClutchPulledHold(false)}
+          >
+            [Space] Clutch ({frictionBitePct}% Pulled)
+          </button>
+          <div className="bite-bar-wrap" title="Clutch Friction-Zone Bite">
+            <div className="bite-bar-labels">
+              <span>Friction Bite</span>
+              <strong>{clutchEngagedPct}% Coupled</strong>
+            </div>
+            <div className="bite-track">
+              <div
+                className="bite-fill"
+                style={{ width: `${clutchEngagedPct}%` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="cockpit-group">
+          <button type="button" className="cockpit-btn gear-step" onClick={rider.triggerDownshift}>
+            [A] Gear ↓
+          </button>
+          <button
+            type="button"
+            className={`cockpit-btn gear-step ${gearIndex === 0 ? 'active-amber' : ''}`}
+            onClick={rider.triggerNeutral}
+          >
+            [N]
+          </button>
+          <button type="button" className="cockpit-btn gear-step" onClick={rider.triggerUpshift}>
+            [D] Gear ↑
+          </button>
+        </div>
+
+        <div className="cockpit-group throttle-group">
+          <button
+            type="button"
+            className={`cockpit-btn throttle-hold-btn ${rider.throttleUpHeldUi ? 'active-emerald' : ''}`}
+            onPointerDown={() => rider.setThrottleUpHold(true)}
+            onPointerUp={() => rider.setThrottleUpHold(false)}
+            onPointerLeave={() => rider.setThrottleUpHold(false)}
+          >
+            [Hold W] + Throttle
+          </button>
+          <button
+            type="button"
+            className={`cockpit-btn lock-btn ${rider.lockedThrottleUi > 0.01 ? 'locked' : ''}`}
+            onClick={() => rider.toggleLockThrottle(throttleRef.current)}
+          >
+            {rider.lockedThrottleUi > 0.01
+              ? `[L] Unlock (${Math.round(rider.lockedThrottleUi * 100)}%)`
+              : '[L] Maintain Throttle'}
+          </button>
+          <div className="throttle-meter-wrap">
+            <div className="throttle-meter-track">
+              <div
+                className="throttle-meter-fill"
+                style={{ width: `${Math.min(100, Math.round(telemetry.throttle * 100))}%` }}
+              />
+              {rider.lockedThrottleUi > 0.01 && (
+                <div
+                  className="cruise-pin"
+                  style={{ left: `${Math.min(100, Math.round(rider.lockedThrottleUi * 100))}%` }}
+                  title={`CRUISE LOCKED @ ${Math.round(rider.lockedThrottleUi * 100)}%`}
+                />
+              )}
+            </div>
+            <div className="throttle-meter-meta">
+              <span>Live: {Math.round(telemetry.throttle * 100)}%</span>
+              {rider.lockedThrottleUi > 0.01 && (
+                <strong className="cruise-tag">
+                  CRUISE LOCKED @ {Math.round(rider.lockedThrottleUi * 100)}%
+                </strong>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="cockpit-group">
+          <button
+            type="button"
+            className={`cockpit-btn brake-btn ${rider.brakeHeldUi ? 'active-red' : ''}`}
+            onPointerDown={() => rider.setBrakeHold(true)}
+            onPointerUp={() => rider.setBrakeHold(false)}
+            onPointerLeave={() => rider.setBrakeHold(false)}
+          >
+            [Hold S] Brake
+          </button>
+        </div>
+      </footer>
     </div>
   );
 }

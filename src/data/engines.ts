@@ -8,6 +8,8 @@ export interface EngineTransmissionSpec {
   lugRpmThreshold: number;
   peakTorqueNm: number;
   peakTorqueRpm: number;
+  flywheelInertiaKgM2?: number;
+  maxClutchTorqueNm?: number;
 }
 
 export interface EngineChassisSpec {
@@ -75,6 +77,8 @@ export const ENGINE_PRESETS: EnginePreset[] = [
       lugRpmThreshold: 2150,
       peakTorqueNm: 30.0,
       peakTorqueRpm: 3000,
+      flywheelInertiaKgM2: 0.24,
+      maxClutchTorqueNm: 78,
     },
     chassis: {
       tireCircumferenceM: 2.01,
@@ -113,8 +117,10 @@ export const ENGINE_PRESETS: EnginePreset[] = [
       hasSlipperClutch: true,
       hasGTT: true,
       lugRpmThreshold: 1850,
-      peakTorqueNm: 19.9,
+      peakTorqueNm: 19.93,
       peakTorqueRpm: 3750,
+      flywheelInertiaKgM2: 0.14,
+      maxClutchTorqueNm: 56,
     },
     chassis: {
       tireCircumferenceM: 1.93,
@@ -155,6 +161,8 @@ export const ENGINE_PRESETS: EnginePreset[] = [
       lugRpmThreshold: 3100,
       peakTorqueNm: 39.0,
       peakTorqueRpm: 6500,
+      flywheelInertiaKgM2: 0.11,
+      maxClutchTorqueNm: 95,
     },
     chassis: {
       tireCircumferenceM: 1.92,
@@ -195,6 +203,8 @@ export const ENGINE_PRESETS: EnginePreset[] = [
       lugRpmThreshold: 2000,
       peakTorqueNm: 52.3,
       peakTorqueRpm: 5150,
+      flywheelInertiaKgM2: 0.21,
+      maxClutchTorqueNm: 125,
     },
     chassis: {
       tireCircumferenceM: 2.01,
@@ -235,6 +245,8 @@ export const ENGINE_PRESETS: EnginePreset[] = [
       lugRpmThreshold: 1700,
       peakTorqueNm: 98.6,
       peakTorqueRpm: 7700,
+      flywheelInertiaKgM2: 0.17,
+      maxClutchTorqueNm: 195,
     },
     chassis: {
       tireCircumferenceM: 1.98,

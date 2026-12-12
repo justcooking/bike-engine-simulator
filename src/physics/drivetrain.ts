@@ -251,10 +251,8 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   const dragAreaM2 = preset.chassis.dragAreaM2 ?? 0.42;
   const crr = preset.chassis.rollingResistanceCoeff ?? 0.015;
   const flywheelInertia = getFlywheelInertiaKgM2(preset);
-  const maxClutchTorque =
-    preset.transmission.maxClutchTorqueNm ?? Math.max(60, preset.transmission.peakTorqueNm * 2.4);
 
-  // 1. Throttle twist-up, lock clamp, and return-spring decay
+  // 1. Throttle twist-up, lock clamp, and automatic return-spring decay
   let throttle = clamp(input.currentThrottle, 0, 1);
   const locked = clamp(riderInput.lockedThrottle, 0, 1);
 
@@ -269,20 +267,17 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       throttle = locked;
     }
   } else {
-    // Natural return-spring decay to 0%
+    // Natural motorcycle return-spring decay to 0% whenever throttle isn't held
     throttle = Math.max(0, throttle - dt * (1.8 + throttle * 2.4));
   }
 
   // 2. Progressive clutch engagement (0 = pulled, 1 = engaged)
   let clutchEngagement = clamp(input.currentClutchEngagement, 0, 1);
   if (riderInput.clutchPulledHeld) {
-    // Quick lever pull
     clutchEngagement = Math.max(0, clutchEngagement - dt * 12);
   } else if (riderInput.clutchDumpHeld) {
-    // 40ms abrupt clutch dump
     clutchEngagement = Math.min(1, clutchEngagement + dt * 25);
   } else {
-    // 320ms smooth friction-zone bite sweep (0 -> 1 over ~0.32s)
     clutchEngagement = Math.min(1, clutchEngagement + dt * (1 / 0.32));
   }
 
@@ -300,6 +295,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   let flareTimerSec = Math.max(0, input.flareTimerSec - dt);
   let stallEventOccurred = false;
   let kickbackAngleDeg = input.kickbackAngleDeg;
+  let workingRpm = input.currentRpm;
 
   // 3. Engine run-state transitions (OFF / CRANKING / RUNNING / STALLED)
   if (runState === 'OFF' || runState === 'STALLED') {
@@ -311,11 +307,10 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         runState = 'RUNNING';
         crankTimerSec = 0;
         flareTimerSec = IGNITION_FLARE_DURATION_SEC;
-        input.currentRpm = Math.max(input.currentRpm, 1850);
+        workingRpm = Math.max(workingRpm, 1850);
       }
     } else {
       crankTimerSec = Math.max(0, crankTimerSec - dt * 2);
-      // Compression kickback bounce (-10° to -16° off TDC) as crank settles after stall/stop
       if (Math.abs(kickbackAngleDeg) > 0.05) {
         kickbackAngleDeg *= Math.pow(0.08, dt);
       } else {
@@ -333,7 +328,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         runState = 'RUNNING';
         crankTimerSec = 0;
         flareTimerSec = IGNITION_FLARE_DURATION_SEC;
-        input.currentRpm = Math.max(input.currentRpm, 1850);
+        workingRpm = Math.max(workingRpm, 1850);
       }
     }
   }
@@ -351,7 +346,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   let gttActive = false;
   let effectiveThrottle = throttle;
 
-  if (gttEligible && input.currentRpm < preset.idleRpm * 1.15 && !riderInput.brakeHeld) {
+  if (gttEligible && workingRpm < preset.idleRpm * 1.15 && !riderInput.brakeHeld) {
     gttActive = true;
     effectiveThrottle = Math.max(effectiveThrottle, 0.26);
   }
@@ -385,7 +380,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   let driveForceN = 0;
   let netAccelMps2 = 0;
   let nextSpeedMps = speedMpsBefore;
-  let nextRpm = input.currentRpm;
+  let nextRpm = workingRpm;
 
   const { wheelRps, coupledRpm } = computeCoupledRpm(
     preset,
@@ -398,16 +393,17 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     controls.mode === 'ROAD_DYNO' && inGear && clutchEngagement > 0.04 && overallRatio > 0;
 
   if (runState === 'RUNNING') {
-    // Idle governor support when throttle is closed
-    const idleGap = preset.idleRpm - input.currentRpm;
+    // Only apply idle-air governor when unloaded (Free-Rev, Neutral, or clutch pulled)
+    const isUnloaded = controls.mode === 'FREE_REV' || !inGear || clutchEngagement < 0.35;
+    const idleGap = preset.idleRpm - workingRpm;
     const idleAssistThrottle =
-      effectiveThrottle < 0.05 && idleGap > 0
+      isUnloaded && effectiveThrottle < 0.05 && idleGap > 0
         ? clamp((idleGap / preset.idleRpm) * 0.42, 0, 0.35)
         : 0;
 
     const rawTorque = computeEngineTorqueNm(
       preset,
-      input.currentRpm,
+      workingRpm,
       Math.max(effectiveThrottle, idleAssistThrottle),
     );
     const flareBoost = flareTimerSec > 0 ? 1.35 : 1.0;
@@ -419,20 +415,16 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         flareTimerSec > 0
           ? 1850
           : preset.idleRpm + effectiveThrottle * (preset.maxRpm - preset.idleRpm);
-      const torqueAccelRadPerSec2 =
-        (engineTorqueNm * 1.6 - (input.currentRpm - preset.idleRpm) * 0.012) / flywheelInertia;
-      const targetOmega = (targetRevRpm * 2 * Math.PI) / 60;
-      const curOmega = (input.currentRpm * 2 * Math.PI) / 60;
-      const blendedOmega =
-        curOmega +
-        clamp(targetOmega - curOmega, -torqueAccelRadPerSec2 * dt * 0.45, Math.abs(torqueAccelRadPerSec2) * dt * 0.55);
-      nextRpm = clamp(
-        (blendedOmega * 60) / (2 * Math.PI),
-        preset.idleRpm * 0.72,
-        preset.maxRpm,
-      );
+      const diffRpm = targetRevRpm - workingRpm;
+      // Snappy rev-up scaled by inverse flywheel inertia, smooth engine-braking drop on closed throttle
+      const maxRisePerSec = (1150 / Math.max(0.09, flywheelInertia)) * (0.4 + effectiveThrottle * 0.8);
+      const maxDropPerSec = 780 / Math.max(0.09, flywheelInertia);
+      const stepRpm =
+        diffRpm >= 0
+          ? Math.min(diffRpm, maxRisePerSec * dt)
+          : Math.max(diffRpm, -maxDropPerSec * dt);
+      nextRpm = clamp(workingRpm + stepRpm, preset.idleRpm * 0.72, preset.maxRpm);
     } else if (isCoupledDrive) {
-      // Coupled road kinematics with progressive clutch bite & flywheel inertia
       const clutchTransferFactor = clamp(clutchEngagement, 0, 1);
       const rawDriveForceN =
         (engineTorqueNm * overallRatio * DRIVETRAIN_EFFICIENCY * clutchTransferFactor) /
@@ -456,7 +448,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         controls.sprocketMod,
       ).coupledRpm;
 
-      // Blend free-engine speed and wheel-coupled RPM according to clutch bite & inertia
       const inertiaBlend = clamp(
         clutchTransferFactor * (0.28 / Math.max(0.08, flywheelInertia)) * dt * 14,
         0.08,
@@ -465,10 +456,9 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       const revTargetRpm =
         preset.idleRpm + effectiveThrottle * (preset.maxRpm - preset.idleRpm);
       const freeNextRpm =
-        input.currentRpm + (revTargetRpm - input.currentRpm) * clamp(dt * 7.5, 0, 1);
+        workingRpm + (revTargetRpm - workingRpm) * clamp(dt * 7.5, 0, 1);
 
-      let blendedRpm =
-        freeNextRpm * (1 - inertiaBlend) + updatedCoupled * inertiaBlend;
+      let blendedRpm = freeNextRpm * (1 - inertiaBlend) + updatedCoupled * inertiaBlend;
 
       if (slipperClutchActive && blendedRpm > preset.redlineRpm) {
         blendedRpm = clamp(
@@ -480,12 +470,10 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
 
       nextRpm = clamp(blendedRpm, 0, preset.maxRpm);
 
-      // Check stall conditions
       const stallCutoff =
         gttActive && !riderInput.brakeHeld ? GTT_HARD_BRAKE_STALL_RPM : STALL_RPM_THRESHOLD;
 
       if (clutchTransferFactor > 0.65 && nextRpm < stallCutoff) {
-        // Heavy flywheel inertia delays stall slightly at near-zero launch
         const stallResistance = flywheelInertia * 3.5;
         if (speedMpsBefore < 1.4 && driveForceN < resistForceN + brakeForceN + stallResistance) {
           runState = 'STALLED';
@@ -502,7 +490,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         }
       }
     } else {
-      // Neutral or Clutch Disengaged: coast road speed, spin crank freely with flywheel inertia
       driveForceN = 0;
       const coastAccel = (-resistForceN - brakeForceN) / massKg;
       if (speedMpsBefore <= 0.01 && coastAccel < 0) {
@@ -517,10 +504,10 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         flareTimerSec > 0
           ? 1850
           : preset.idleRpm + effectiveThrottle * (preset.maxRpm - preset.idleRpm);
-      const inertiaRate = (780 / Math.max(0.08, flywheelInertia)) * dt;
-      const diff = targetFreeRpm - input.currentRpm;
+      const inertiaRate = (880 / Math.max(0.08, flywheelInertia)) * dt;
+      const diff = targetFreeRpm - workingRpm;
       nextRpm = clamp(
-        input.currentRpm + Math.sign(diff) * Math.min(Math.abs(diff), inertiaRate),
+        workingRpm + Math.sign(diff) * Math.min(Math.abs(diff), inertiaRate),
         preset.idleRpm * 0.72,
         preset.maxRpm,
       );
@@ -536,12 +523,10 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       netAccelMps2 = coastAccel;
     }
 
-    // Rhythmic compression-stroke cranking pulse around 360-420 RPM
     const pulseWave = Math.sin(crankTimerSec * Math.PI * 2 * 3.5);
     const crankRpm = STARTER_CRANK_TARGET_RPM + pulseWave * 30;
-    nextRpm = input.currentRpm + (crankRpm - input.currentRpm) * clamp(dt * 12, 0, 1);
+    nextRpm = workingRpm + (crankRpm - workingRpm) * clamp(dt * 12, 0, 1);
   } else {
-    // OFF or STALLED
     driveForceN = 0;
     const coastAccel = (-resistForceN - brakeForceN) / massKg;
     if (speedMpsBefore <= 0.01 && coastAccel < 0) {
@@ -552,9 +537,8 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       nextSpeedMps = Math.max(0, speedMpsBefore + netAccelMps2 * dt);
     }
 
-    // Spin crank down cleanly to 0 RPM (no minimum idle clamp)
     const spinDownRate = (2600 / Math.max(0.08, flywheelInertia)) * dt;
-    nextRpm = Math.max(0, input.currentRpm - spinDownRate);
+    nextRpm = Math.max(0, workingRpm - spinDownRate);
     if (nextRpm < 15) {
       nextRpm = 0;
     }

@@ -16,6 +16,7 @@ export interface RiderControlHandlers {
   onNeutral?: () => void;
   onKillswitch?: () => void;
   onFirstInteraction?: () => void;
+  getCurrentThrottle?: () => number;
 }
 
 export interface UseRiderControlsResult {
@@ -79,21 +80,26 @@ export function useRiderControls(
     }
   }, []);
 
-  const toggleLockThrottle = useCallback(
-    (currentThrottle = 0.35) => {
-      handlersRef.current.onFirstInteraction?.();
-      const s = stateRef.current;
-      if (s.lockedThrottle > 0.01) {
+  const toggleLockThrottle = useCallback((explicitThrottle?: number) => {
+    handlersRef.current.onFirstInteraction?.();
+    const s = stateRef.current;
+    if (s.lockedThrottle > 0.01) {
+      s.lockedThrottle = 0;
+      setLockedThrottleUi(0);
+    } else {
+      const liveThrottle =
+        explicitThrottle ?? handlersRef.current.getCurrentThrottle?.() ?? 0;
+      if (liveThrottle <= 0.02) {
+        // Nothing to lock when throttle is closed
         s.lockedThrottle = 0;
         setLockedThrottleUi(0);
-      } else {
-        const clamped = Math.max(0.08, Math.min(1, currentThrottle));
-        s.lockedThrottle = clamped;
-        setLockedThrottleUi(clamped);
+        return;
       }
-    },
-    [],
-  );
+      const clamped = Math.max(0.02, Math.min(1, liveThrottle));
+      s.lockedThrottle = clamped;
+      setLockedThrottleUi(clamped);
+    }
+  }, []);
 
   const setThrottleUpHold = useCallback((held: boolean) => {
     if (held) {
@@ -170,6 +176,20 @@ export function useRiderControls(
       return tag === 'input' || tag === 'select' || tag === 'textarea' || target.isContentEditable;
     };
 
+    const releaseAllMomentary = () => {
+      const s = stateRef.current;
+      s.throttleUpHeld = false;
+      s.fastTwistHeld = false;
+      s.brakeHeld = false;
+      s.clutchPulledHeld = false;
+      s.clutchDumpHeld = false;
+      s.starterHeld = false;
+      setThrottleUpHeldUi(false);
+      setBrakeHeldUi(false);
+      setClutchPulledUi(false);
+      setStarterHeldUi(false);
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isFormElement(e.target)) {
         return;
@@ -240,28 +260,38 @@ export function useRiderControls(
       }
     };
 
-    const handleWindowBlur = () => {
+    const handleGlobalPointerRelease = () => {
       const s = stateRef.current;
-      s.throttleUpHeld = false;
-      s.fastTwistHeld = false;
-      s.brakeHeld = false;
-      s.clutchPulledHeld = false;
-      s.clutchDumpHeld = false;
-      s.starterHeld = false;
-      setThrottleUpHeldUi(false);
-      setBrakeHeldUi(false);
-      setClutchPulledUi(false);
-      setStarterHeldUi(false);
+      if (s.throttleUpHeld) {
+        s.throttleUpHeld = false;
+        setThrottleUpHeldUi(false);
+      }
+      if (s.brakeHeld) {
+        s.brakeHeld = false;
+        setBrakeHeldUi(false);
+      }
+      if (s.clutchPulledHeld) {
+        s.clutchPulledHeld = false;
+        setClutchPulledUi(false);
+      }
+      if (s.starterHeld) {
+        s.starterHeld = false;
+        setStarterHeldUi(false);
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown, { passive: false });
     window.addEventListener('keyup', handleKeyUp);
-    window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('blur', releaseAllMomentary);
+    window.addEventListener('pointerup', handleGlobalPointerRelease);
+    window.addEventListener('pointercancel', handleGlobalPointerRelease);
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('blur', releaseAllMomentary);
+      window.removeEventListener('pointerup', handleGlobalPointerRelease);
+      window.removeEventListener('pointercancel', handleGlobalPointerRelease);
     };
   }, [toggleLockThrottle, triggerKillswitch]);
 

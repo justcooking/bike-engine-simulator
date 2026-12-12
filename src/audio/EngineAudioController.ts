@@ -16,6 +16,7 @@ export interface AudioUpdateParams {
 export class EngineAudioController {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private exhaustFilter: BiquadFilterNode | null = null;
   private firingOsc: OscillatorNode | null = null;
   private firingGain: GainNode | null = null;
   private harmonicOsc: OscillatorNode | null = null;
@@ -30,8 +31,8 @@ export class EngineAudioController {
   private muted = false;
 
   public start(): void {
-    if (this.isRunning) {
-      if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.isRunning && this.ctx) {
+      if (this.ctx.state === 'suspended') {
         void this.ctx.resume();
       }
       return;
@@ -46,34 +47,41 @@ export class EngineAudioController {
 
     const ctx = new AudioCtx();
     const masterGain = ctx.createGain();
-    masterGain.gain.value = this.muted ? 0 : 0.17;
+    masterGain.gain.value = this.muted ? 0 : 0.36;
     masterGain.connect(ctx.destination);
+
+    // Warm exhaust/muffler lowpass filter for rich thump & exhaust note
+    const exhaustFilter = ctx.createBiquadFilter();
+    exhaustFilter.type = 'lowpass';
+    exhaustFilter.frequency.value = 340;
+    exhaustFilter.Q.value = 1.8;
+    exhaustFilter.connect(masterGain);
 
     const firingOsc = ctx.createOscillator();
     firingOsc.type = 'sawtooth';
     firingOsc.frequency.value = 55;
     const firingGain = ctx.createGain();
-    firingGain.gain.value = 0.0005;
+    firingGain.gain.value = 0.001;
 
     const harmonicOsc = ctx.createOscillator();
     harmonicOsc.type = 'triangle';
     harmonicOsc.frequency.value = 110;
     const harmonicGain = ctx.createGain();
-    harmonicGain.gain.value = 0.0005;
+    harmonicGain.gain.value = 0.001;
 
     // Starter motor electric gear whine (~420 Hz)
     const starterOsc = ctx.createOscillator();
-    starterOsc.type = 'triangle';
+    starterOsc.type = 'sawtooth';
     starterOsc.frequency.value = 420;
     const starterGain = ctx.createGain();
-    starterGain.gain.value = 0.0005;
+    starterGain.gain.value = 0.001;
 
     // Metallic knock / ping oscillator (700-1100 Hz under lugging)
     const knockOsc = ctx.createOscillator();
     knockOsc.type = 'square';
     knockOsc.frequency.value = 840;
     const knockGain = ctx.createGain();
-    knockGain.gain.value = 0.0005;
+    knockGain.gain.value = 0.001;
 
     const bufferSize = ctx.sampleRate * 1.5;
     const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
@@ -88,17 +96,17 @@ export class EngineAudioController {
 
     const noiseFilter = ctx.createBiquadFilter();
     noiseFilter.type = 'bandpass';
-    noiseFilter.frequency.value = 420;
-    noiseFilter.Q.value = 1.5;
+    noiseFilter.frequency.value = 480;
+    noiseFilter.Q.value = 1.2;
 
     const noiseGain = ctx.createGain();
-    noiseGain.gain.value = 0.0005;
+    noiseGain.gain.value = 0.001;
 
     firingOsc.connect(firingGain);
-    firingGain.connect(masterGain);
+    firingGain.connect(exhaustFilter);
 
     harmonicOsc.connect(harmonicGain);
-    harmonicGain.connect(masterGain);
+    harmonicGain.connect(exhaustFilter);
 
     starterOsc.connect(starterGain);
     starterGain.connect(masterGain);
@@ -116,8 +124,13 @@ export class EngineAudioController {
     knockOsc.start();
     noiseSource.start();
 
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+
     this.ctx = ctx;
     this.masterGain = masterGain;
+    this.exhaustFilter = exhaustFilter;
     this.firingOsc = firingOsc;
     this.firingGain = firingGain;
     this.harmonicOsc = harmonicOsc;
@@ -135,26 +148,28 @@ export class EngineAudioController {
     if (!this.isRunning || !this.ctx || !this.masterGain || this.muted) {
       return;
     }
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
     const now = this.ctx.currentTime;
 
-    // Damped low-frequency crankcase thud + metallic decompression clack
     const thudOsc = this.ctx.createOscillator();
     thudOsc.type = 'sine';
-    thudOsc.frequency.setValueAtTime(92, now);
-    thudOsc.frequency.exponentialRampToValueAtTime(28, now + 0.19);
+    thudOsc.frequency.setValueAtTime(105, now);
+    thudOsc.frequency.exponentialRampToValueAtTime(28, now + 0.22);
 
     const thudGain = this.ctx.createGain();
-    thudGain.gain.setValueAtTime(0.32, now);
-    thudGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.21);
+    thudGain.gain.setValueAtTime(0.45, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
 
     const clackOsc = this.ctx.createOscillator();
     clackOsc.type = 'square';
     clackOsc.frequency.setValueAtTime(920, now + 0.04);
-    clackOsc.frequency.exponentialRampToValueAtTime(240, now + 0.11);
+    clackOsc.frequency.exponentialRampToValueAtTime(240, now + 0.12);
 
     const clackGain = this.ctx.createGain();
-    clackGain.gain.setValueAtTime(0.09, now + 0.04);
-    clackGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.12);
+    clackGain.gain.setValueAtTime(0.14, now + 0.04);
+    clackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
 
     thudOsc.connect(thudGain);
     thudGain.connect(this.masterGain);
@@ -162,9 +177,9 @@ export class EngineAudioController {
     clackGain.connect(this.masterGain);
 
     thudOsc.start(now);
-    thudOsc.stop(now + 0.22);
+    thudOsc.stop(now + 0.25);
     clackOsc.start(now + 0.04);
-    clackOsc.stop(now + 0.13);
+    clackOsc.stop(now + 0.14);
   }
 
   public stop(): void {
@@ -182,6 +197,7 @@ export class EngineAudioController {
     }
     this.ctx = null;
     this.masterGain = null;
+    this.exhaustFilter = null;
     this.firingOsc = null;
     this.firingGain = null;
     this.harmonicOsc = null;
@@ -198,7 +214,7 @@ export class EngineAudioController {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.17, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.36, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -210,6 +226,8 @@ export class EngineAudioController {
     if (
       !this.isRunning ||
       !this.ctx ||
+      !this.masterGain ||
+      !this.exhaustFilter ||
       !this.firingOsc ||
       !this.firingGain ||
       !this.harmonicOsc ||
@@ -224,82 +242,92 @@ export class EngineAudioController {
       return;
     }
 
+    if (this.ctx.state === 'suspended' && !this.muted) {
+      void this.ctx.resume();
+    }
+
     if (params.stallEventOccurred) {
       this.triggerStallClunk();
     }
 
     const now = this.ctx.currentTime;
+    this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.36, now, 0.02);
+
     const runState: EngineRunState = params.runState ?? (params.rpm > 10 ? 'RUNNING' : 'OFF');
     const luggingRatio = Math.max(0, Math.min(1, (params.luggingIndexPct ?? 0) / 100));
     const shiftCutActive = params.shiftCutActive ?? false;
     const crankT = params.crankTimerSec ?? now;
 
     if (runState === 'CRANKING') {
-      // 3.5 Hz compression stroke pulse modulating starter motor whine (~420 Hz)
       const compPulse = 0.5 + 0.5 * Math.sin(crankT * Math.PI * 2 * 3.5);
-      const starterFreq = 390 + compPulse * 65;
+      const starterFreq = 390 + compPulse * 70;
       this.starterOsc.frequency.setTargetAtTime(starterFreq, now, 0.02);
-      this.starterGain.gain.setTargetAtTime(0.055 + compPulse * 0.035, now, 0.02);
+      this.starterGain.gain.setTargetAtTime(0.14 + compPulse * 0.08, now, 0.02);
 
-      // Low compression chug puffs
-      this.firingOsc.frequency.setTargetAtTime(24 + compPulse * 14, now, 0.02);
-      this.firingGain.gain.setTargetAtTime(0.03 + compPulse * 0.045, now, 0.02);
-      this.harmonicGain.gain.setTargetAtTime(0.0005, now, 0.03);
-      this.knockGain.gain.setTargetAtTime(0.0005, now, 0.03);
-      this.noiseFilter.frequency.setTargetAtTime(220 + compPulse * 350, now, 0.02);
-      this.noiseGain.gain.setTargetAtTime(0.015 + compPulse * 0.035, now, 0.02);
+      this.exhaustFilter.frequency.setTargetAtTime(190 + compPulse * 140, now, 0.02);
+      this.firingOsc.frequency.setTargetAtTime(28 + compPulse * 16, now, 0.02);
+      this.firingGain.gain.setTargetAtTime(0.08 + compPulse * 0.12, now, 0.02);
+      this.harmonicGain.gain.setTargetAtTime(0.001, now, 0.03);
+      this.knockGain.gain.setTargetAtTime(0.001, now, 0.03);
+      this.noiseFilter.frequency.setTargetAtTime(260 + compPulse * 350, now, 0.02);
+      this.noiseGain.gain.setTargetAtTime(0.04 + compPulse * 0.06, now, 0.02);
       return;
     }
 
-    // Silence starter motor outside CRANKING
-    this.starterGain.gain.setTargetAtTime(0.0005, now, 0.025);
+    this.starterGain.gain.setTargetAtTime(0.001, now, 0.025);
 
     if (runState === 'STALLED' || runState === 'OFF' || params.rpm <= 12) {
-      this.firingGain.gain.setTargetAtTime(0.0005, now, 0.045);
-      this.harmonicGain.gain.setTargetAtTime(0.0005, now, 0.045);
-      this.knockGain.gain.setTargetAtTime(0.0005, now, 0.045);
-      this.noiseGain.gain.setTargetAtTime(0.0005, now, 0.045);
+      this.firingGain.gain.setTargetAtTime(0.001, now, 0.04);
+      this.harmonicGain.gain.setTargetAtTime(0.001, now, 0.04);
+      this.knockGain.gain.setTargetAtTime(0.001, now, 0.04);
+      this.noiseGain.gain.setTargetAtTime(0.001, now, 0.04);
       return;
     }
 
     const cyclesPerRev = params.strokeCycles === 2 ? 1 : 0.5;
+    // Fundamental firing/exhaust pulse frequency
     const firingHz = Math.max(
-      18,
+      22,
       Math.min(
-        520,
-        (params.rpm / 60) * params.cylinderCount * cyclesPerRev * 0.5 + params.baseToneHz * 0.25,
+        460,
+        (params.rpm / 60) * params.cylinderCount * cyclesPerRev * 0.65 + params.baseToneHz * 0.25,
       ),
     );
 
-    // Amplitude irregularity + metallic 700-1100 Hz detonation knock under lugging
     const lugIrregularity =
       luggingRatio > 0.35
-        ? 0.72 + 0.28 * Math.sin(now * Math.PI * 2 * (11 + luggingRatio * 8))
+        ? 0.68 + 0.32 * Math.sin(now * Math.PI * 2 * (11 + luggingRatio * 8))
         : 1.0;
     const knockHz = 700 + luggingRatio * 400 + Math.sin(now * 63) * 85;
     const knockLevel =
-      luggingRatio > 0.35 ? (luggingRatio - 0.35) * 1.4 * (0.03 + params.throttle * 0.08) : 0.0005;
+      luggingRatio > 0.35 ? (luggingRatio - 0.35) * 1.5 * (0.06 + params.throttle * 0.14) : 0.001;
 
     const cutScale = shiftCutActive ? 0.22 : 1.0;
+
+    const mufflerCutoff =
+      220 + (params.rpm / 10000) * 1800 + params.throttle * 1200 + luggingRatio * 550;
+    this.exhaustFilter.frequency.setTargetAtTime(mufflerCutoff, now, 0.025);
 
     this.firingOsc.frequency.setTargetAtTime(firingHz, now, 0.025);
     this.harmonicOsc.frequency.setTargetAtTime(firingHz * (1.98 + luggingRatio * 0.14), now, 0.025);
     this.knockOsc.frequency.setTargetAtTime(knockHz, now, 0.02);
 
-    const baseGain = (0.055 + params.throttle * 0.095) * cutScale * lugIrregularity;
-    this.firingGain.gain.setTargetAtTime(Math.max(0.001, baseGain), now, 0.025);
+    const baseGain = (0.16 + params.throttle * 0.22) * cutScale * lugIrregularity;
+    this.firingGain.gain.setTargetAtTime(Math.max(0.002, baseGain), now, 0.025);
     this.harmonicGain.gain.setTargetAtTime(
-      Math.max(0.001, baseGain * (0.45 + luggingRatio * 0.25)),
+      Math.max(0.002, baseGain * (0.55 + luggingRatio * 0.25)),
       now,
       0.025,
     );
-    this.knockGain.gain.setTargetAtTime(Math.max(0.0005, knockLevel * cutScale), now, 0.02);
+    this.knockGain.gain.setTargetAtTime(Math.max(0.001, knockLevel * cutScale), now, 0.02);
 
-    const filterCutoff =
-      260 + (params.rpm / 10000) * 2400 + params.throttle * 1100 + luggingRatio * 750;
-    this.noiseFilter.frequency.setTargetAtTime(filterCutoff, now, 0.03);
+    this.noiseFilter.frequency.setTargetAtTime(
+      340 + (params.rpm / 10000) * 2400 + params.throttle * 1200 + luggingRatio * 750,
+      now,
+      0.03,
+    );
     this.noiseGain.gain.setTargetAtTime(
-      (0.015 + params.throttle * 0.05 + luggingRatio * 0.045) * (shiftCutActive ? 1.4 : 1.0),
+      (0.035 + params.throttle * 0.09 + luggingRatio * 0.07) * (shiftCutActive ? 1.4 : 1.0),
       now,
       0.03,
     );

@@ -1,20 +1,32 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Activity, BarChart3 } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
+import type { EnginePreset } from '../data/engines';
+import { normalizeDeg720 } from '../physics/kinematics';
 
 interface OscilloscopeCanvasProps {
-  analyser: AnalyserNode | null;
-  audioActive: boolean;
-  accentHex: string;
+  preset: EnginePreset;
+  crankAngleRef: React.RefObject<number>;
+  rpm: number;
+  throttle: number;
 }
 
 export const OscilloscopeCanvas: React.FC<OscilloscopeCanvasProps> = ({
-  analyser,
-  audioActive,
-  accentHex,
+  preset,
+  crankAngleRef,
+  rpm,
+  throttle,
 }) => {
-  const [mode, setMode] = useState<'waveform' | 'fft'>('waveform');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const rpmRef = useRef<number>(rpm);
+  const throttleRef = useRef<number>(throttle);
+
+  useEffect(() => {
+    rpmRef.current = rpm;
+  }, [rpm]);
+
+  useEffect(() => {
+    throttleRef.current = throttle;
+  }, [throttle]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -38,8 +50,6 @@ export const OscilloscopeCanvas: React.FC<OscilloscopeCanvasProps> = ({
     const ro = new ResizeObserver(resize);
     ro.observe(container);
 
-    const timeData = new Uint8Array(analyser ? analyser.fftSize : 1024);
-    const freqData = new Uint8Array(analyser ? analyser.frequencyBinCount : 512);
     let rafId = 0;
 
     const render = () => {
@@ -50,7 +60,7 @@ export const OscilloscopeCanvas: React.FC<OscilloscopeCanvasProps> = ({
         ctx.fillStyle = '#070a0f';
         ctx.fillRect(0, 0, width, height);
 
-        // Subtle scope graticule
+        // Graticule
         ctx.strokeStyle = 'rgba(30, 41, 59, 0.7)';
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -63,40 +73,37 @@ export const OscilloscopeCanvas: React.FC<OscilloscopeCanvasProps> = ({
         }
         ctx.stroke();
 
-        if (analyser && audioActive) {
-          if (mode === 'waveform') {
-            analyser.getByteTimeDomainData(timeData);
-            ctx.strokeStyle = accentHex;
-            ctx.lineWidth = 1.75;
-            ctx.beginPath();
-            const sliceWidth = width / timeData.length;
-            let x = 0;
-            for (let i = 0; i < timeData.length; i++) {
-              const v = timeData[i] / 128.0;
-              const y = (v * height) / 2;
-              if (i === 0) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
-              x += sliceWidth;
-            }
-            ctx.stroke();
-          } else {
-            analyser.getByteFrequencyData(freqData);
-            // Focus on 0..4kHz band (first ~35% of bins at 48kHz)
-            const usefulBins = Math.max(32, Math.floor(freqData.length * 0.35));
-            const barW = width / usefulBins;
-            ctx.fillStyle = accentHex;
-            for (let i = 0; i < usefulBins; i++) {
-              const norm = freqData[i] / 255;
-              const barH = norm * (height - 8);
-              ctx.fillRect(i * barW, height - barH, Math.max(1, barW - 1), barH);
+        // Synthesize live exhaust blowdown pressure + resonant harmonic trace over 720° window
+        const masterDeg = normalizeDeg720(crankAngleRef.current ?? 0);
+        const currentRpm = rpmRef.current;
+        const ampScale = (0.32 + 0.68 * throttleRef.current) * Math.min(1, currentRpm / 1200 + 0.25);
+        const harmonicHz = Math.max(1, preset.exhaustToneHz / 18);
+
+        ctx.strokeStyle = preset.accentColor;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+
+        const samples = Math.max(120, Math.floor(width));
+        for (let i = 0; i < samples; i++) {
+          const x = (i / (samples - 1)) * width;
+          const degOffset = (i / samples) * 720;
+          const sampleDeg = normalizeDeg720(masterDeg + degOffset);
+
+          let wave = 0;
+          for (let c = 0; c < preset.firingAnglesDeg.length; c++) {
+            const evo = (preset.firingAnglesDeg[c] + 135) % 720;
+            const rel = normalizeDeg720(sampleDeg - evo);
+            if (rel < 140) {
+              const env = Math.exp(-rel / 26);
+              wave += env * Math.sin((rel / 28) * Math.PI * harmonicHz * 0.45);
             }
           }
-        } else {
-          ctx.font = '500 11px "JetBrains Mono", monospace';
-          ctx.fillStyle = '#475569';
-          ctx.textAlign = 'center';
-          ctx.fillText('IGNITION MUTED — CLICK START IGNITION TO SYNTHESIZE AUDIO', width / 2, height / 2 + 4);
+
+          const y = height / 2 - wave * ampScale * (height * 0.36);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
         }
+        ctx.stroke();
 
         ctx.restore();
       }
@@ -108,47 +115,11 @@ export const OscilloscopeCanvas: React.FC<OscilloscopeCanvasProps> = ({
       cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, [analyser, audioActive, mode, accentHex]);
+  }, [preset, crankAngleRef]);
 
   return (
-    <div className="flex flex-col rounded-lg border border-slate-800 bg-[#0b0f17] p-2.5">
-      <div className="mb-2 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: audioActive ? accentHex : '#475569' }} />
-          <span className="font-mono-cad text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-            Exhaust Acoustic Scope
-          </span>
-        </div>
-        <div className="flex items-center gap-1 rounded border border-slate-800 bg-slate-950 p-0.5">
-          <button
-            type="button"
-            onClick={() => setMode('waveform')}
-            className={`flex items-center gap-1 rounded px-2 py-0.5 font-mono-cad text-[10px] transition ${
-              mode === 'waveform'
-                ? 'bg-slate-800 text-slate-100'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Activity className="h-3 w-3" />
-            WAVE
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('fft')}
-            className={`flex items-center gap-1 rounded px-2 py-0.5 font-mono-cad text-[10px] transition ${
-              mode === 'fft'
-                ? 'bg-slate-800 text-slate-100'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <BarChart3 className="h-3 w-3" />
-            FFT
-          </button>
-        </div>
-      </div>
-      <div ref={containerRef} className="h-28 w-full overflow-hidden rounded border border-slate-800/80">
-        <canvas ref={canvasRef} className="block h-full w-full" />
-      </div>
+    <div ref={containerRef} style={{ height: '128px', width: '100%' }} className="overflow-hidden rounded border border-slate-800/80">
+      <canvas ref={canvasRef} className="block h-full w-full" />
     </div>
   );
 };

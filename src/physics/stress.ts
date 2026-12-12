@@ -1,4 +1,4 @@
-import { EnginePreset } from '../data/engines';
+import type { EnginePreset } from '../data/engines';
 
 export type EngineHealthState =
   | 'OPTIMAL'

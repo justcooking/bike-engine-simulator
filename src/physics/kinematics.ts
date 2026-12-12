@@ -1,4 +1,4 @@
-import type { EngineSpec } from '../data/engines';
+import type { EnginePreset } from '../data/engines';
 
 export const GRAVITY_MS2 = 9.80665;
 export const PISTON_SPEED_WARNING_MS = 21.0;
@@ -157,16 +157,16 @@ function smoothValveLift(angleDeg: number, openDeg: number, closeDeg: number): n
  * Compute full kinematics for all cylinders at a given master crank angle (0..720°) and RPM.
  */
 export function computeEngineTelemetry(
-  engine: EngineSpec,
+  engine: EnginePreset,
   masterCrankDeg: number,
   rpm: number
 ): EngineTelemetry {
   const omegaRadS = (rpm * Math.PI) / 30;
   const r = engine.strokeMm / 2;
-  const l = engine.rodLengthMm;
+  const l = engine.rodLengthMm ?? engine.strokeMm * 1.75;
   const maxPos = r + l;
 
-  const cylinders: CylinderKinematics[] = engine.firingOffsetsDeg.map((offsetDeg, idx) => {
+  const cylinders: CylinderKinematics[] = engine.firingAnglesDeg.map((offsetDeg, idx) => {
     const cycleAngleDeg = normalizeDeg720(masterCrankDeg - offsetDeg);
     const crankRad = (cycleAngleDeg * Math.PI) / 180;
     const pistonPinFromCrankMm = computePistonPositionMm(crankRad, r, l);
@@ -225,8 +225,12 @@ export function computeEngineTelemetry(
   });
 
   const meanPistonSpeedMs = computeMeanPistonSpeedMs(engine.strokeMm, rpm);
-  const peakPistonGForce = computePeakPistonGForce(rpm, engine.strokeMm, engine.rodLengthMm);
-  const firingFrequencyHz = computeFiringFrequencyHz(rpm, engine.cylinders);
+  const peakPistonGForce = computePeakPistonGForce(
+    rpm,
+    engine.strokeMm,
+    engine.rodLengthMm ?? engine.strokeMm * 1.75
+  );
+  const firingFrequencyHz = computeFiringFrequencyHz(rpm, engine.cylinderCount);
 
   return {
     rpm,
@@ -247,14 +251,14 @@ export function computeEngineTelemetry(
 export function stepEngineRpm(
   currentRpm: number,
   throttle: number, // 0..1
-  engine: EngineSpec,
+  engine: EnginePreset,
   dtSec: number,
   limiterCutRef: { cutTimer: number }
 ): number {
   const clampedDt = Math.min(dtSec, 0.05);
   const omega = (currentRpm * Math.PI) / 30;
   const idleOmega = (engine.idleRpm * Math.PI) / 30;
-  const limiterOmega = (engine.limiterRpm * Math.PI) / 30;
+  const limiterOmega = (engine.maxRpm * Math.PI) / 30;
 
   // Rev limiter fuel/spark cut hysteresis
   if (omega >= limiterOmega) {
@@ -265,24 +269,22 @@ export function stepEngineRpm(
 
   const effectiveThrottle = limiterCutRef.cutTimer > 0 ? 0 : throttle;
 
-  // Scale torque so unloaded free-revving response feels authentic
-  // Friction + pumping losses grow with RPM and closed-throttle vacuum braking
   const rpmRatio = currentRpm / engine.redlineRpm;
   const baseDragTorque = 0.8 + 2.4 * rpmRatio + 3.2 * rpmRatio * rpmRatio;
   const engineBrakingTorque = (1 - effectiveThrottle) * (1.2 + 4.8 * rpmRatio);
   const tauFriction = baseDragTorque + engineBrakingTorque;
 
-  // Idle Air Control Valve (IACV) maintains idle smoothly
   const idleError = Math.max(0, (idleOmega - omega) / idleOmega);
   const iacvTorque = idleError * 14.0;
 
-  // Indicated throttle torque (scaled down for free-rev dyno feel without vehicle load)
   const torqueBand = 0.55 + 0.45 * Math.sin(Math.min(1, rpmRatio) * Math.PI * 0.85);
-  const tauThrottle = effectiveThrottle * engine.peakTorqueNm * 0.42 * torqueBand + iacvTorque;
+  const tauThrottle =
+    effectiveThrottle * engine.transmission.peakTorqueNm * 0.42 * torqueBand + iacvTorque;
 
-  const dOmegaDt = (tauThrottle - tauFriction) / engine.flywheelInertia;
+  const flywheelInertia = 0.015;
+  const dOmegaDt = (tauThrottle - tauFriction) / flywheelInertia;
   const nextOmega = Math.max(idleOmega * 0.65, omega + dOmegaDt * clampedDt);
   const nextRpm = (nextOmega * 30) / Math.PI;
 
-  return Math.min(engine.limiterRpm + 250, Math.max(400, nextRpm));
+  return Math.min(engine.maxRpm + 250, Math.max(400, nextRpm));
 }

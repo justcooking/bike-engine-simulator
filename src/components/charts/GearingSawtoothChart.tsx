@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { ENGINE_PRESETS, EnginePreset } from '../../data/engines';
-import { getEffectiveSprockets, SprocketMod } from '../../physics/drivetrain';
+import { ENGINE_PRESETS, type EnginePreset } from '../../data/engines';
+import { getEffectiveSprockets, type SprocketMod } from '../../physics/drivetrain';
 
 export interface GearingSawtoothChartProps {
   preset: EnginePreset;

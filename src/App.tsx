@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ENGINE_PRESETS, EnginePreset } from './data/engines';
+import { ENGINE_PRESETS, type EnginePreset } from './data/engines';
 import { EngineCadCanvas } from './components/EngineCadCanvas';
 import { FiringPhaseWheel } from './components/FiringPhaseWheel';
 import { OscilloscopeCanvas } from './components/OscilloscopeCanvas';
@@ -8,14 +8,14 @@ import { EngineAudioController } from './audio/EngineAudioController';
 import {
   applyGearShift,
   computeCoupledRpm,
-  DrivetrainControls,
-  DrivetrainMode,
+  type DrivetrainControls,
+  type DrivetrainMode,
   getEffectiveSprockets,
   getOverallRatio,
-  SprocketMod,
+  type SprocketMod,
   stepDrivetrainPhysics,
 } from './physics/drivetrain';
-import { evaluateMechanicalStress, MechanicalStressReport } from './physics/stress';
+import { evaluateMechanicalStress, type MechanicalStressReport } from './physics/stress';
 import './App.css';
 
 interface TelemetrySnapshot {

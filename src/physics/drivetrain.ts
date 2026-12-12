@@ -1,4 +1,5 @@
-import type { EnginePreset } from '../data/engines';
+import { EnginePreset } from '../data/engines';
+import { computeLiveTorqueNm } from './dyno';
 
 export type DrivetrainMode = 'FREE_REV' | 'ROAD_DYNO';
 
@@ -123,7 +124,6 @@ export function computeEngineTorqueNm(
   rpm: number,
   effectiveThrottle: number,
 ): number {
-  const { peakTorqueNm, peakTorqueRpm } = preset.transmission;
   const clampedRpm = Math.max(0, rpm);
   const t = clamp(effectiveThrottle, 0, 1);
 
@@ -131,33 +131,16 @@ export function computeEngineTorqueNm(
     return 0;
   }
 
-  // Smooth bell-like torque curve centered near peakTorqueRpm with broad mid-range retention
-  const peakNorm = Math.max(1200, peakTorqueRpm);
-  const ratio = clampedRpm / peakNorm;
-  const widthFactor = 0.58;
-  const curveShape = Math.exp(-Math.pow((ratio - 1.0) / widthFactor, 2));
-  const baseCurve = 0.58 + 0.42 * curveShape;
-
-  // Taper slightly past redline to simulate valve float / fuel cut
-  const overRevFactor =
-    clampedRpm > preset.redlineRpm
-      ? Math.max(0.15, 1 - (clampedRpm - preset.redlineRpm) / Math.max(800, preset.maxRpm - preset.redlineRpm))
+  const blendedTorque = computeLiveTorqueNm(preset, clampedRpm, t);
+  const overRevScale =
+    clampedRpm > preset.redlineRpm && blendedTorque > 0
+      ? Math.max(
+          0.15,
+          1 - (clampedRpm - preset.redlineRpm) / Math.max(800, preset.maxRpm - preset.redlineRpm),
+        )
       : 1.0;
 
-  const fullThrottleTorque = peakTorqueNm * baseCurve * overRevFactor;
-
-  // Engine pumping / braking drag increases with RPM and closed throttle
-  const rpmFraction = clamp(clampedRpm / Math.max(3000, preset.maxRpm), 0, 1.2);
-  const pumpingLossNm = peakTorqueNm * (0.04 + 0.14 * rpmFraction) * (1 - t * 0.85);
-
-  // Idle / low-throttle positive torque vs overrun drag
-  const idleSupportNm =
-    t < 0.08 && clampedRpm < preset.idleRpm * 1.15
-      ? peakTorqueNm * 0.14 * (1 - clampedRpm / (preset.idleRpm * 1.15))
-      : 0;
-
-  const grossTorque = fullThrottleTorque * t + idleSupportNm;
-  return grossTorque - pumpingLossNm;
+  return blendedTorque > 0 ? blendedTorque * overRevScale : blendedTorque;
 }
 
 export function applyGearShift(
@@ -201,7 +184,6 @@ export function applyGearShift(
     if (coupledRpm > preset.redlineRpm) {
       if (preset.transmission.hasSlipperClutch) {
         slipperActiveTimerSec = SLIPPER_FEEDBACK_DURATION_SEC;
-        // Slipper clutch bleeds excess rear-wheel back-torque instead of spiking above redline
         nextRpm = clamp(
           preset.redlineRpm + (coupledRpm - preset.redlineRpm) * 0.18,
           preset.idleRpm,
@@ -255,7 +237,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   const isCoupled =
     controls.mode === 'ROAD_DYNO' && inGear && !controls.clutchHeld && !input.isStalled;
 
-  // Glide Through Technology (GTT) anti-stall idle stepper in Gears 1-3
   const gttEligible =
     controls.mode === 'ROAD_DYNO' &&
     preset.transmission.hasGTT &&
@@ -284,7 +265,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   }
 
   let isStalled = input.isStalled;
-  // Allow user to restart a stalled engine by applying throttle in Neutral or pulling clutch
   if (isStalled && (!inGear || controls.clutchHeld || controls.throttle > 0.25)) {
     isStalled = false;
   }
@@ -293,7 +273,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     ? 0
     : computeEngineTorqueNm(preset, input.currentRpm, effectiveThrottle);
 
-  // Road load forces
   const inclineRad = Math.atan(clamp(controls.inclinePct, 0, 12) / 100);
   const speedMpsBefore = Math.max(0, input.currentSpeedMps);
   const rollingForceN =
@@ -328,14 +307,12 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     const step = Math.sign(diff) * Math.min(Math.abs(diff), rpmRate * dt);
     nextRpm = clamp(input.currentRpm + step, isStalled ? 0 : preset.idleRpm * 0.85, preset.maxRpm);
   } else if (isCoupled && overallRatio > 0) {
-    // Coupled road kinematics: rear wheel speed and engine RPM move together
     const rawDriveForceN =
       (engineTorqueNm * overallRatio * DRIVETRAIN_EFFICIENCY) / tireRadiusM;
     const slipperDampingN = slipperClutchActive ? 450 : 0;
     driveForceN = rawDriveForceN + slipperDampingN;
 
     const rawAccel = (driveForceN - resistForceN - brakeForceN) / massKg;
-    // Prevent crawling backward from engine braking alone if already stopped
     if (speedMpsBefore <= 0.01 && rawAccel < 0) {
       netAccelMps2 = 0;
       nextSpeedMps = 0;
@@ -363,17 +340,14 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
 
     if (nextRpm < STALL_RPM_THRESHOLD) {
       if (gttActive && nextSpeedMps > 0.2) {
-        // GTT keeps engine alive above stall threshold at low crawl speeds
         nextRpm = Math.max(nextRpm, STALL_RPM_THRESHOLD + 120);
       } else {
         isStalled = true;
         nextRpm = 0;
-        // Stalled engine coupled to rear wheel drags bike to a halt
         nextSpeedMps = Math.max(0, nextSpeedMps - 3.8 * dt);
       }
     }
   } else {
-    // Neutral or Clutch Pulled: bike coasts under road/brake/grade loads; engine free-revs
     driveForceN = 0;
     const coastAccel = (-resistForceN - brakeForceN) / massKg;
     if (speedMpsBefore <= 0.01 && coastAccel < 0) {

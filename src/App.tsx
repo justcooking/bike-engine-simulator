@@ -1,21 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ENGINE_PRESETS, type EnginePreset } from './data/engines';
+import { ENGINE_PRESETS, EnginePreset } from './data/engines';
 import { EngineCadCanvas } from './components/EngineCadCanvas';
 import { FiringPhaseWheel } from './components/FiringPhaseWheel';
 import { OscilloscopeCanvas } from './components/OscilloscopeCanvas';
 import { GearingSawtoothChart } from './components/charts/GearingSawtoothChart';
+import { DynoCurveChart } from './components/charts/DynoCurveChart';
 import { EngineAudioController } from './audio/EngineAudioController';
 import {
   applyGearShift,
   computeCoupledRpm,
-  type DrivetrainControls,
-  type DrivetrainMode,
+  DrivetrainControls,
+  DrivetrainMode,
   getEffectiveSprockets,
   getOverallRatio,
-  type SprocketMod,
+  SprocketMod,
   stepDrivetrainPhysics,
 } from './physics/drivetrain';
-import { evaluateMechanicalStress, type MechanicalStressReport } from './physics/stress';
+import { evaluateMechanicalStress, MechanicalStressReport } from './physics/stress';
 import './App.css';
 
 interface TelemetrySnapshot {
@@ -175,11 +176,16 @@ export function App() {
 
   const crankAngleRef = useRef<number>(0);
   const rpmRef = useRef<number>(preset.idleRpm);
+  const throttleRef = useRef<number>(0.22);
   const speedMpsRef = useRef<number>(0);
   const isStalledRef = useRef<boolean>(false);
   const shiftCutTimerRef = useRef<number>(0);
   const slipperTimerRef = useRef<number>(0);
   const audioRef = useRef<EngineAudioController | null>(null);
+
+  useEffect(() => {
+    throttleRef.current = throttle;
+  }, [throttle]);
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() =>
     buildInitialTelemetry(preset, controlsRef.current, preset.idleRpm, 0),
@@ -228,6 +234,7 @@ export function App() {
       setClutchHeld(false);
       setRearBrakeHeld(false);
       setThrottle(scenario.throttle);
+      throttleRef.current = scenario.throttle;
       setInclinePct(scenario.inclinePct);
       setSprocketMod(scenario.sprocketMod);
       controlsRef.current = nextControls;
@@ -425,9 +432,7 @@ export function App() {
   const liveOverallRatio = getOverallRatio(preset, gearIndex, sprocketMod);
   const gearCount = preset.transmission.gears.length;
 
-  // Piston shear mapped across 0..24 m/s oil-film & ring-flutter scale
   const pistonShearGaugePct = Math.min(100, (telemetry.stress.pistonSpeedMps / 24) * 100);
-  // Rod inertia G load mapped on a 0..4500 G engineering scale
   const rodInertiaGaugePct = Math.min(100, (telemetry.stress.peakPistonGs / 4500) * 100);
   const luggingPct = telemetry.stress.luggingIndexPct;
   const shouldFlashDownshift = luggingPct > 35 && gearIndex > 1;
@@ -568,6 +573,17 @@ export function App() {
           </div>
 
           <div className="panel">
+            <DynoCurveChart
+              preset={preset}
+              rpmRef={rpmRef}
+              throttleRef={throttleRef}
+              gearIndex={gearIndex}
+              sprocketMod={sprocketMod}
+              isStalled={telemetry.isStalled}
+            />
+          </div>
+
+          <div className="panel">
             <GearingSawtoothChart
               preset={preset}
               sprocketMod={sprocketMod}
@@ -613,9 +629,7 @@ export function App() {
             <div className="stress-axis">
               <div className="axis-header">
                 <span>PISTON SHEAR (m/s)</span>
-                <strong>
-                  {telemetry.stress.pistonSpeedMps.toFixed(1)} / 24.0 m/s
-                </strong>
+                <strong>{telemetry.stress.pistonSpeedMps.toFixed(1)} / 24.0 m/s</strong>
               </div>
               <div className="led-track">
                 <div

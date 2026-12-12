@@ -5,6 +5,7 @@ import { FiringPhaseWheel } from './components/FiringPhaseWheel';
 import { OscilloscopeCanvas } from './components/OscilloscopeCanvas';
 import { GearingSawtoothChart } from './components/charts/GearingSawtoothChart';
 import { DynoCurveChart } from './components/charts/DynoCurveChart';
+import { RidingTutorialOverlay } from './components/RidingTutorialOverlay';
 import { EngineAudioController } from './audio/EngineAudioController';
 import { useRiderControls } from './hooks/useRiderControls';
 import {
@@ -20,6 +21,8 @@ import {
 } from './physics/drivetrain';
 import { evaluateMechanicalStress, MechanicalStressReport } from './physics/stress';
 import './App.css';
+
+const TUTORIAL_STORAGE_KEY = 'bikeSimTutorialSeen_v1';
 
 interface TelemetrySnapshot {
   runState: EngineRunState;
@@ -161,6 +164,22 @@ export function App() {
   const [sprocketMod, setSprocketMod] = useState<SprocketMod>({ frontDelta: 0, rearDelta: 0 });
   const [muted, setMuted] = useState<boolean>(false);
   const [stallJoltActive, setStallJoltActive] = useState<boolean>(false);
+  const [showTutorial, setShowTutorial] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(TUTORIAL_STORAGE_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const closeTutorial = useCallback(() => {
+    setShowTutorial(false);
+    try {
+      window.localStorage.setItem(TUTORIAL_STORAGE_KEY, '1');
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, []);
 
   const mutedRef = useRef<boolean>(false);
   useEffect(() => {
@@ -352,7 +371,7 @@ export function App() {
       const nextPreset = ENGINE_PRESETS.find((e) => e.id === nextId) ?? ENGINE_PRESETS[0];
       clearThrottleLock();
       setSelectedEngineId(nextPreset.id);
-      setGearIndex(0); // Reset to Neutral idling cleanly
+      setGearIndex(0);
       setSprocketMod({ frontDelta: 0, rearDelta: 0 });
       rpmRef.current = nextPreset.idleRpm;
       throttleRef.current = 0;
@@ -542,6 +561,13 @@ export function App() {
               Free-Rev Stand
             </button>
           </div>
+          <button
+            type="button"
+            className="guide-btn"
+            onClick={() => setShowTutorial((v) => !v)}
+          >
+            {showTutorial ? 'Hide Guide' : '? Riding Guide'}
+          </button>
           <button type="button" className="audio-btn" onClick={toggleMute}>
             {muted ? 'Unmute Synth' : 'Mute Synth'}
           </button>
@@ -851,6 +877,17 @@ export function App() {
           </div>
         </aside>
       </main>
+
+      <RidingTutorialOverlay
+        isOpen={showTutorial}
+        onClose={closeTutorial}
+        gearIndex={gearIndex}
+        rpm={telemetry.rpm}
+        speedKph={telemetry.speedKph}
+        lockedThrottle={rider.lockedThrottleUi}
+        runState={telemetry.runState}
+        idleRpm={preset.idleRpm}
+      />
 
       <footer className="cockpit-bar tabular-nums" aria-label="Handlebar Cockpit Controls">
         <div className="cockpit-group">

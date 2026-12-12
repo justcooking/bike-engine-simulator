@@ -40,6 +40,7 @@
 .header-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
@@ -67,7 +68,8 @@
   color: #ffffff;
 }
 
-.audio-btn {
+.audio-btn,
+.guide-btn {
   background: #1e293b;
   color: #e2e8f0;
   border: 1px solid #334155;
@@ -76,6 +78,15 @@
   cursor: pointer;
   font-size: 12px;
   font-weight: 600;
+}
+
+.guide-btn {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+}
+
+.guide-btn:hover {
+  background: #172538;
 }
 
 .preset-bar,
@@ -419,6 +430,233 @@
 
 .led-crit {
   background: #ef4444;
+}
+
+/* Interactive Floating Riding Tutorial Card */
+.tutorial-card {
+  position: fixed;
+  right: 20px;
+  bottom: 78px;
+  z-index: 50;
+  width: min(390px, calc(100vw - 32px));
+  background: rgba(15, 21, 33, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 14px;
+  padding: 16px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tutorial-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.tutorial-step-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tutorial-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  padding: 2px 7px;
+  border-radius: 5px;
+}
+
+.tutorial-done-pill {
+  font-size: 10px;
+  font-weight: 700;
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  padding: 2px 7px;
+  border-radius: 5px;
+}
+
+.tutorial-header-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.tutorial-title {
+  margin: 0;
+  font-size: 15px;
+  color: #f8fafc;
+}
+
+.tutorial-body {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: #cbd5e1;
+}
+
+.tutorial-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tutorial-kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #f8fafc;
+  background: #0b0f17;
+  border: 1px solid #334155;
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+
+.tutorial-goal {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+.tutorial-goal.done {
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+.tutorial-goal-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.tutorial-progress {
+  display: flex;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.tutorial-dot {
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border-radius: 999px;
+  border: none;
+  background: #334155;
+  cursor: pointer;
+}
+
+.tutorial-dot.active {
+  width: 22px;
+  background: #38bdf8;
+}
+
+.tutorial-dot.done:not(.active) {
+  background: #10b981;
+}
+
+.tutorial-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.tutorial-nav-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.tutorial-btn-ghost {
+  background: transparent;
+  border: 1px solid transparent;
+  color: #94a3b8;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tutorial-btn-ghost:hover {
+  color: #f8fafc;
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.tutorial-btn-secondary {
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #e2e8f0;
+  border-radius: 7px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tutorial-btn-secondary:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.tutorial-btn-primary {
+  background: #2563eb;
+  border: 1px solid #3b82f6;
+  color: #ffffff;
+  border-radius: 7px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tutorial-btn-primary:hover {
+  background: #1d4ed8;
+}
+
+.tutorial-pill {
+  position: fixed;
+  right: 20px;
+  bottom: 78px;
+  z-index: 50;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(15, 21, 33, 0.95);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 999px;
+  padding: 6px 12px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+
+.tutorial-pill-badge {
+  font-size: 10px;
+  font-weight: 800;
+  color: #7dd3fc;
+}
+
+.tutorial-pill-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f8fafc;
 }
 
 /* Bottom Handlebar Cockpit HUD Bar */

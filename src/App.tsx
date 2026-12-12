@@ -155,7 +155,8 @@ export function App() {
   );
 
   const [mode, setMode] = useState<DrivetrainMode>('ROAD_DYNO');
-  const [gearIndex, setGearIndex] = useState<number>(1);
+  const [gearIndex, setGearIndex] = useState<number>(0); // Start idling in Neutral (N)
+  const [autoClutch, setAutoClutch] = useState<boolean>(true);
   const [inclinePct, setInclinePct] = useState<number>(0);
   const [sprocketMod, setSprocketMod] = useState<SprocketMod>({ frontDelta: 0, rearDelta: 0 });
   const [muted, setMuted] = useState<boolean>(false);
@@ -168,9 +169,10 @@ export function App() {
 
   const controlsRef = useRef<DrivetrainControls>({
     mode: 'ROAD_DYNO',
-    gearIndex: 1,
+    gearIndex: 0,
     inclinePct: 0,
     sprocketMod: { frontDelta: 0, rearDelta: 0 },
+    autoClutch: true,
   });
 
   useEffect(() => {
@@ -179,13 +181,14 @@ export function App() {
       gearIndex,
       inclinePct,
       sprocketMod,
+      autoClutch,
     };
-  }, [mode, gearIndex, inclinePct, sprocketMod]);
+  }, [mode, gearIndex, inclinePct, sprocketMod, autoClutch]);
 
   const crankAngleRef = useRef<number>(0);
   const rpmRef = useRef<number>(preset.idleRpm);
   const throttleRef = useRef<number>(0);
-  const clutchEngagementRef = useRef<number>(1);
+  const clutchEngagementRef = useRef<number>(0);
   const speedMpsRef = useRef<number>(0);
   const runStateRef = useRef<EngineRunState>('RUNNING');
   const crankTimerRef = useRef<number>(0);
@@ -202,7 +205,7 @@ export function App() {
       preset.idleRpm,
       0,
       0,
-      1,
+      0,
       'RUNNING',
     ),
   );
@@ -215,7 +218,6 @@ export function App() {
     audioRef.current.start();
   }, []);
 
-  // Clean up audio only when the app unmounts (never on preset switch or telemetry tick)
   useEffect(() => {
     return () => {
       audioRef.current?.stop();
@@ -307,6 +309,7 @@ export function App() {
         gearIndex: clampedGear,
         inclinePct: scenario.inclinePct,
         sprocketMod: scenario.sprocketMod,
+        autoClutch: controlsRef.current.autoClutch,
       };
 
       clearThrottleLock();
@@ -349,12 +352,11 @@ export function App() {
       const nextPreset = ENGINE_PRESETS.find((e) => e.id === nextId) ?? ENGINE_PRESETS[0];
       clearThrottleLock();
       setSelectedEngineId(nextPreset.id);
-      const maxGear = nextPreset.transmission.gears.length;
-      setGearIndex((prev) => (prev > maxGear ? maxGear : prev));
+      setGearIndex(0); // Reset to Neutral idling cleanly
       setSprocketMod({ frontDelta: 0, rearDelta: 0 });
       rpmRef.current = nextPreset.idleRpm;
       throttleRef.current = 0;
-      clutchEngagementRef.current = 1;
+      clutchEngagementRef.current = 0;
       speedMpsRef.current = 0;
       runStateRef.current = 'RUNNING';
       crankTimerRef.current = 0;
@@ -363,14 +365,20 @@ export function App() {
       slipperTimerRef.current = 0;
       kickbackAngleRef.current = 0;
       setStallJoltActive(false);
+      const nextControls: DrivetrainControls = {
+        ...controlsRef.current,
+        gearIndex: 0,
+        sprocketMod: { frontDelta: 0, rearDelta: 0 },
+      };
+      controlsRef.current = nextControls;
       setTelemetry(
         buildInitialTelemetry(
           nextPreset,
-          controlsRef.current,
+          nextControls,
           nextPreset.idleRpm,
           0,
           0,
-          1,
+          0,
           'RUNNING',
         ),
       );
@@ -868,18 +876,26 @@ export function App() {
         <div className="cockpit-group clutch-group">
           <button
             type="button"
+            className={`cockpit-btn ${autoClutch ? 'active-emerald' : 'active-amber'}`}
+            onClick={() => setAutoClutch((prev) => !prev)}
+            title="Auto-Clutch feathers 1st-gear launch smoothly when you twist W; switch to Manual Clutch to practice raw Space-bar clutch launches and stalls."
+          >
+            {autoClutch ? 'Launch: Auto-Clutch' : 'Launch: Manual Clutch'}
+          </button>
+          <button
+            type="button"
             className={`cockpit-btn ${rider.clutchPulledUi ? 'active-cyan' : ''}`}
             onPointerDown={() => rider.setClutchPulledHold(true)}
             onPointerUp={() => rider.setClutchPulledHold(false)}
             onPointerLeave={() => rider.setClutchPulledHold(false)}
             onPointerCancel={() => rider.setClutchPulledHold(false)}
           >
-            [Space] Clutch ({frictionBitePct}% Pulled)
+            [Space] Clutch ({frictionBitePct}%)
           </button>
           <div className="bite-bar-wrap" title="Clutch Friction-Zone Bite">
             <div className="bite-bar-labels">
-              <span>Friction Bite</span>
-              <strong>{clutchEngagedPct}% Coupled</strong>
+              <span>Bite</span>
+              <strong>{clutchEngagedPct}%</strong>
             </div>
             <div className="bite-track">
               <div
@@ -924,7 +940,7 @@ export function App() {
           >
             {rider.lockedThrottleUi > 0.01
               ? `[L] Unlock (${Math.round(rider.lockedThrottleUi * 100)}%)`
-              : '[L] Maintain Throttle'}
+              : '[L] Maintain'}
           </button>
           <div className="throttle-meter-wrap">
             <div className="throttle-meter-track">
@@ -944,7 +960,7 @@ export function App() {
               <span>Live: {Math.round(telemetry.throttle * 100)}%</span>
               {rider.lockedThrottleUi > 0.01 && (
                 <strong className="cruise-tag">
-                  CRUISE LOCKED @ {Math.round(rider.lockedThrottleUi * 100)}%
+                  LOCKED @ {Math.round(rider.lockedThrottleUi * 100)}%
                 </strong>
               )}
             </div>

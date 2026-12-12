@@ -161,6 +161,11 @@ export function App() {
   const [muted, setMuted] = useState<boolean>(false);
   const [stallJoltActive, setStallJoltActive] = useState<boolean>(false);
 
+  const mutedRef = useRef<boolean>(false);
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+
   const controlsRef = useRef<DrivetrainControls>({
     mode: 'ROAD_DYNO',
     gearIndex: 1,
@@ -205,10 +210,10 @@ export function App() {
   const ensureAudio = useCallback(() => {
     if (!audioRef.current) {
       audioRef.current = new EngineAudioController();
-      audioRef.current.setMuted(muted);
+      audioRef.current.setMuted(mutedRef.current);
     }
     audioRef.current.start();
-  }, [muted]);
+  }, []);
 
   const shiftToGear = useCallback(
     (targetGear: number) => {
@@ -414,8 +419,8 @@ export function App() {
         const degPerSec = (step.rpm / 60) * 360;
         crankAngleRef.current = (crankAngleRef.current + degPerSec * dt) % 720;
       } else if (Math.abs(step.kickbackAngleDeg) > 0.05) {
-        // Compression kickback bounce off TDC (-10° to -16°)
-        crankAngleRef.current = (720 + (crankAngleRef.current % 720) + step.kickbackAngleDeg * dt * 8) % 720;
+        crankAngleRef.current =
+          (720 + (crankAngleRef.current % 720) + step.kickbackAngleDeg * dt * 8) % 720;
       }
 
       const stress = evaluateMechanicalStress({
@@ -480,6 +485,7 @@ export function App() {
     ensureAudio();
     const nextMuted = !muted;
     setMuted(nextMuted);
+    mutedRef.current = nextMuted;
     audioRef.current?.setMuted(nextMuted);
   };
 
@@ -830,7 +836,6 @@ export function App() {
         </aside>
       </main>
 
-      {/* Bottom Interactive Handlebar Cockpit HUD Bar */}
       <footer className="cockpit-bar tabular-nums" aria-label="Handlebar Cockpit Controls">
         <div className="cockpit-group">
           <button

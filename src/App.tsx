@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ENGINE_PRESETS, EnginePreset } from './data/engines';
-import { EngineCadCanvas } from './components/EngineCadCanvas';
+import { EXHAUST_PROFILES, ExhaustProfile } from './data/exhausts';
+import { EngineCadCanvas, ExhaustFlameState } from './components/EngineCadCanvas';
 import { FiringPhaseWheel } from './components/FiringPhaseWheel';
 import { OscilloscopeCanvas } from './components/OscilloscopeCanvas';
 import { GearingSawtoothChart } from './components/charts/GearingSawtoothChart';
@@ -32,6 +33,9 @@ interface TelemetrySnapshot {
   speedKph: number;
   netAccelMps2: number;
   engineTorqueNm: number;
+  engineBrakingTorqueNm: number;
+  isOverrunDecel: boolean;
+  soundPressureDba: number;
   driveForceN: number;
   resistForceN: number;
   overallRatio: number;
@@ -137,6 +141,9 @@ function buildInitialTelemetry(
     speedKph,
     netAccelMps2: 0,
     engineTorqueNm: 0,
+    engineBrakingTorqueNm: 0,
+    isOverrunDecel: false,
+    soundPressureDba: 74.0,
     driveForceN: 0,
     resistForceN: 0,
     overallRatio,
@@ -157,8 +164,15 @@ export function App() {
     [selectedEngineId],
   );
 
+  const [selectedExhaustId, setSelectedExhaustId] = useState<string>(EXHAUST_PROFILES[0].id);
+  const exhaust: ExhaustProfile = useMemo(
+    () => EXHAUST_PROFILES.find((item) => item.id === selectedExhaustId) ?? EXHAUST_PROFILES[0],
+    [selectedExhaustId],
+  );
+  const [dbKillerInstalled, setDbKillerInstalled] = useState<boolean>(true);
+
   const [mode, setMode] = useState<DrivetrainMode>('ROAD_DYNO');
-  const [gearIndex, setGearIndex] = useState<number>(0); // Start idling in Neutral (N)
+  const [gearIndex, setGearIndex] = useState<number>(0);
   const [autoClutch, setAutoClutch] = useState<boolean>(true);
   const [inclinePct, setInclinePct] = useState<number>(0);
   const [sprocketMod, setSprocketMod] = useState<SprocketMod>({ frontDelta: 0, rearDelta: 0 });
@@ -192,6 +206,8 @@ export function App() {
     inclinePct: 0,
     sprocketMod: { frontDelta: 0, rearDelta: 0 },
     autoClutch: true,
+    exhaust: EXHAUST_PROFILES[0],
+    dbKillerInstalled: true,
   });
 
   useEffect(() => {
@@ -201,8 +217,10 @@ export function App() {
       inclinePct,
       sprocketMod,
       autoClutch,
+      exhaust,
+      dbKillerInstalled,
     };
-  }, [mode, gearIndex, inclinePct, sprocketMod, autoClutch]);
+  }, [mode, gearIndex, inclinePct, sprocketMod, autoClutch, exhaust, dbKillerInstalled]);
 
   const crankAngleRef = useRef<number>(0);
   const rpmRef = useRef<number>(preset.idleRpm);
@@ -215,6 +233,11 @@ export function App() {
   const shiftCutTimerRef = useRef<number>(0);
   const slipperTimerRef = useRef<number>(0);
   const kickbackAngleRef = useRef<number>(0);
+  const exhaustFlameRef = useRef<ExhaustFlameState>({
+    intensity: 0,
+    isBlueFlame: false,
+    timestampMs: -1000,
+  });
   const audioRef = useRef<EngineAudioController | null>(null);
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() =>
@@ -329,6 +352,8 @@ export function App() {
         inclinePct: scenario.inclinePct,
         sprocketMod: scenario.sprocketMod,
         autoClutch: controlsRef.current.autoClutch,
+        exhaust: controlsRef.current.exhaust,
+        dbKillerInstalled: controlsRef.current.dbKillerInstalled,
       };
 
       clearThrottleLock();
@@ -405,6 +430,18 @@ export function App() {
     [clearThrottleLock],
   );
 
+  const handleSelectExhaust = useCallback(
+    (nextExhaustId: string) => {
+      ensureAudio();
+      setSelectedExhaustId(nextExhaustId);
+      const found = EXHAUST_PROFILES.find((e) => e.id === nextExhaustId);
+      if (found && !found.dbKillerSupported) {
+        setDbKillerInstalled(found.catInstalled);
+      }
+    },
+    [ensureAudio],
+  );
+
   useEffect(() => {
     let rafId = 0;
     let joltTimeoutId = 0;
@@ -476,12 +513,26 @@ export function App() {
         cylinderCount: preset.cylinderCount,
         strokeCycles: preset.strokeCycles,
         baseToneHz: preset.exhaustToneHz,
+        dt,
         runState: step.runState,
         crankTimerSec: step.crankTimerSec,
         luggingIndexPct: stress.luggingIndexPct,
         shiftCutActive: step.shiftCutActive,
         stallEventOccurred: step.stallEventOccurred,
+        isOverrunDecel: step.isOverrunDecel,
+        exhaust: controlsRef.current.exhaust,
+        dbKillerInstalled: controlsRef.current.dbKillerInstalled,
+        onExhaustPop: (popEvt) => {
+          exhaustFlameRef.current = {
+            intensity: popEvt.intensity,
+            isBlueFlame: popEvt.isBlueFlame,
+            timestampMs: performance.now(),
+          };
+        },
       });
+
+      const recentPopBoost =
+        now - exhaustFlameRef.current.timestampMs < 130 ? 3.8 : 0;
 
       uiAccumulator += dt;
       if (uiAccumulator >= 0.032) {
@@ -494,6 +545,9 @@ export function App() {
           speedKph: step.speedKph,
           netAccelMps2: step.netAccelMps2,
           engineTorqueNm: step.engineTorqueNm,
+          engineBrakingTorqueNm: step.engineBrakingTorqueNm,
+          isOverrunDecel: step.isOverrunDecel,
+          soundPressureDba: Math.min(118.5, step.soundPressureDba + recentPopBoost),
           driveForceN: step.driveForceN,
           resistForceN: step.resistForceN,
           overallRatio: step.overallRatio,
@@ -537,12 +591,27 @@ export function App() {
   const frictionBitePct = Math.round((1 - telemetry.clutchEngagement) * 100);
   const clutchEngagedPct = Math.round(telemetry.clutchEngagement * 100);
 
+  // Bi-directional torque bar percentages (0..50% each side of center)
+  const peakRefTorque = Math.max(25, preset.transmission.peakTorqueNm);
+  const isEngineBraking =
+    telemetry.engineBrakingTorqueNm > 0.5 && telemetry.engineTorqueNm < 0;
+  const displayTorqueNm = isEngineBraking
+    ? -telemetry.engineBrakingTorqueNm
+    : telemetry.engineTorqueNm;
+  const positiveBarPct =
+    displayTorqueNm > 0 ? Math.min(50, (displayTorqueNm / peakRefTorque) * 50) : 0;
+  const negativeBarPct =
+    displayTorqueNm < 0 ? Math.min(50, (Math.abs(displayTorqueNm) / (peakRefTorque * 0.55)) * 50) : 0;
+
+  const isTrackOnlyLoud = telemetry.soundPressureDba >= 105;
+  const dbaBarPct = Math.max(0, Math.min(100, ((telemetry.soundPressureDba - 40) / 76) * 100));
+
   return (
     <div className="lab-shell" onPointerDown={ensureAudio}>
       <header className="lab-header">
         <div>
           <p className="eyebrow">POWERTRAIN &amp; DYNAMICS SIMULATION LAB</p>
-          <h1>Stroke &amp; Firing — Coupled Gearbox, Clutch &amp; Stress Lab</h1>
+          <h1>Stroke &amp; Firing — Coupled Gearbox, Exhaust Waveguide &amp; Stress Lab</h1>
         </div>
         <div className="header-controls">
           <div className="mode-toggle" role="group" aria-label="Simulation Mode">
@@ -637,10 +706,30 @@ export function App() {
           </span>
         </div>
         <div className="metric-card">
-          <span className="metric-label">Engine Torque &amp; Drive</span>
-          <strong className="metric-value">{telemetry.engineTorqueNm.toFixed(1)} Nm</strong>
+          <span className="metric-label">
+            {isEngineBraking ? 'ENGINE BRAKING (Drag)' : 'Engine Torque & Drive'}
+          </span>
+          <strong className={`metric-value ${isEngineBraking ? 'torque-neg' : 'torque-pos'}`}>
+            {displayTorqueNm >= 0 ? '+' : ''}
+            {displayTorqueNm.toFixed(1)} Nm
+          </strong>
+          <div className="bipolar-track" title="Negative Engine Braking vs Positive Drive Torque">
+            <div className="bipolar-center" />
+            {negativeBarPct > 0 && (
+              <div
+                className="bipolar-neg"
+                style={{ width: `${negativeBarPct}%`, right: '50%' }}
+              />
+            )}
+            {positiveBarPct > 0 && (
+              <div
+                className="bipolar-pos"
+                style={{ width: `${positiveBarPct}%`, left: '50%' }}
+              />
+            )}
+          </div>
           <span className="metric-sub">
-            Drive {Math.round(telemetry.driveForceN)} N vs Resist {Math.round(telemetry.resistForceN)} N
+            Drive {Math.round(telemetry.driveForceN)} N · Resist {Math.round(telemetry.resistForceN)} N
           </span>
         </div>
         <div className="metric-card status-card">
@@ -649,6 +738,9 @@ export function App() {
           <div className="badges-row">
             {shouldFlashDownshift && (
               <span className="badge badge-flash-downshift">DOWNSHIFT!</span>
+            )}
+            {isEngineBraking && (
+              <span className="badge badge-info">ENGINE BRAKING</span>
             )}
             {telemetry.starterInterlockBlocked && (
               <span className="badge badge-warn">PULL CLUTCH [SPACE] OR [N]</span>
@@ -664,6 +756,78 @@ export function App() {
               </span>
             )}
           </div>
+        </div>
+      </section>
+
+      {/* Exhaust & Acoustics Bench */}
+      <section className="panel exhaust-bench tabular-nums" aria-label="Exhaust and Acoustics Bench">
+        <div className="panel-head-inline">
+          <div>
+            <h2>Exhaust &amp; Acoustics Bench (Web Audio Waveguide)</h2>
+            <span className="panel-meta">
+              Click live while riding — Quarter-wave delay resonator, material formants &amp; overrun pops
+            </span>
+          </div>
+          <div className="db-killer-wrap">
+            <span className="panel-meta">dB Killer Baffle:</span>
+            <button
+              type="button"
+              className={`db-killer-btn ${
+                !exhaust.dbKillerSupported
+                  ? 'disabled'
+                  : dbKillerInstalled
+                    ? 'baffle-in'
+                    : 'baffle-out'
+              }`}
+              disabled={!exhaust.dbKillerSupported}
+              onClick={() => {
+                ensureAudio();
+                setDbKillerInstalled((prev) => !prev);
+              }}
+              title={
+                exhaust.dbKillerSupported
+                  ? 'Toggle removable dB Killer baffle (+4.5 dBA & 1.45× low-pass opening when OUT)'
+                  : exhaust.catInstalled
+                    ? 'Stock OEM catalytic muffler has a fixed internal baffle'
+                    : 'SC-Project CRT open titanium mesh has no dB killer'
+              }
+            >
+              {!exhaust.dbKillerSupported
+                ? exhaust.catInstalled
+                  ? 'dB Killer: FIXED OEM'
+                  : 'dB Killer: NONE (OPEN)'
+                : dbKillerInstalled
+                  ? 'dB Killer: IN'
+                  : 'dB Killer: OUT (+4.5 dB)'}
+            </button>
+          </div>
+        </div>
+
+        <div className="exhaust-cards">
+          {EXHAUST_PROFILES.map((item) => {
+            const isSelected = item.id === exhaust.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`exhaust-card ${isSelected ? 'selected' : ''}`}
+                onClick={() => handleSelectExhaust(item.id)}
+              >
+                <div className="exhaust-card-top">
+                  <span
+                    className="preset-dot"
+                    style={{ backgroundColor: item.accentColor }}
+                  />
+                  <strong>{item.shortName}</strong>
+                </div>
+                <div className="exhaust-card-meta">
+                  <span className="material-pill">{item.materialBadge}</span>
+                  <span>{item.pipeLengthM.toFixed(2)}m</span>
+                </div>
+                <span className="exhaust-dyno-note">{item.dynoNote}</span>
+              </button>
+            );
+          })}
         </div>
       </section>
 
@@ -691,6 +855,9 @@ export function App() {
               gttActive={telemetry.gttActive}
               starterInterlockBlocked={telemetry.starterInterlockBlocked}
               stallJoltActive={stallJoltActive}
+              isOverrunDecel={telemetry.isOverrunDecel}
+              engineBrakingTorqueNm={telemetry.engineBrakingTorqueNm}
+              exhaustFlameRef={exhaustFlameRef}
             />
           </div>
 
@@ -702,6 +869,7 @@ export function App() {
               gearIndex={gearIndex}
               sprocketMod={sprocketMod}
               isStalled={telemetry.runState !== 'RUNNING'}
+              exhaust={exhaust}
             />
           </div>
 
@@ -723,10 +891,29 @@ export function App() {
               </div>
               <FiringPhaseWheel preset={preset} crankAngleRef={crankAngleRef} />
             </div>
-            <div className="panel">
+            <div className="panel tabular-nums">
               <div className="panel-head">
                 <h3>Cylinder &amp; Exhaust Oscilloscope</h3>
-                <span className="panel-meta">Live Waveform</span>
+                <div className="spl-readout-wrap">
+                  <span className={`spl-value ${isTrackOnlyLoud ? 'spl-crit' : ''}`}>
+                    {telemetry.soundPressureDba.toFixed(1)} dBA
+                  </span>
+                  {isTrackOnlyLoud && (
+                    <span className="badge badge-flash-downshift">TRACK ONLY — 105+ dBA</span>
+                  )}
+                </div>
+              </div>
+              <div className="spl-meter-track" title="Live Acoustic Sound Pressure Level (dBA)">
+                <div
+                  className={`spl-meter-fill ${
+                    telemetry.soundPressureDba >= 105
+                      ? 'led-crit'
+                      : telemetry.soundPressureDba >= 94
+                        ? 'led-amber'
+                        : 'led-mono'
+                  }`}
+                  style={{ width: `${dbaBarPct}%` }}
+                />
               </div>
               <OscilloscopeCanvas
                 preset={preset}

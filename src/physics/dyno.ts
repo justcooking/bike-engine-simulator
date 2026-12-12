@@ -1,4 +1,5 @@
 import { EnginePreset } from '../data/engines';
+import { computeExhaustTorqueMultiplier, ExhaustProfile } from '../data/exhausts';
 
 export interface DynoAnchorPoint {
   rpm: number;
@@ -30,6 +31,15 @@ export function torqueToPowerPs(torqueNm: number, rpm: number): number {
 
 export function powerPsToKw(powerPs: number): number {
   return powerPs * PS_TO_KW;
+}
+
+export function parseCompressionRatio(compressionRatio: string): number {
+  const match = compressionRatio.match(/(\d+(\.\d+)?)/);
+  if (!match) {
+    return 10.0;
+  }
+  const parsed = Number.parseFloat(match[1]);
+  return Number.isFinite(parsed) && parsed > 5 ? parsed : 10.0;
 }
 
 export function getWotAnchorsForPreset(preset: EnginePreset): DynoAnchorPoint[] {
@@ -155,7 +165,6 @@ export function evalHermiteSpline(anchors: DynoAnchorPoint[], x: number): number
     }
   }
 
-  // Locate interval containing x
   let idx = 0;
   for (let i = 0; i < n - 1; i++) {
     if (x >= pts[i].rpm && x <= pts[i + 1].rpm) {
@@ -184,23 +193,51 @@ export function evalHermiteSpline(anchors: DynoAnchorPoint[], x: number): number
   );
 }
 
-export function computeWotTorqueNm(preset: EnginePreset, rpm: number): number {
+export function computeWotTorqueNm(
+  preset: EnginePreset,
+  rpm: number,
+  exhaust?: ExhaustProfile,
+): number {
   const safeRpm = Math.max(0, rpm);
   if (safeRpm <= 250) {
     return 0;
   }
   const anchors = getWotAnchorsForPreset(preset);
-  return Math.max(0, evalHermiteSpline(anchors, safeRpm));
+  const baseWot = Math.max(0, evalHermiteSpline(anchors, safeRpm));
+  const exhaustMult = computeExhaustTorqueMultiplier(exhaust, safeRpm, preset.redlineRpm);
+  return baseWot * exhaustMult;
 }
 
-export function computeEngineBrakeTorqueNm(preset: EnginePreset, rpm: number): number {
+/**
+ * Physically scaled closed-throttle pumping & mechanical friction braking torque (positive magnitude in Nm).
+ * Scales by displacement (cc), compression ratio, cylinder count pumping smoothness, and exhaust backpressure.
+ */
+export function computeEngineBrakeTorqueNm(
+  preset: EnginePreset,
+  rpm: number,
+  exhaustBackpressure = 1.0,
+): number {
   const safeRpm = Math.max(0, rpm);
   if (safeRpm <= 250) {
     return 0;
   }
-  const peakTq = Math.max(15, preset.transmission.peakTorqueNm);
-  const rpmNorm = Math.min(1.35, safeRpm / Math.max(3000, preset.maxRpm));
-  return peakTq * (0.045 + 0.165 * rpmNorm);
+
+  const displacementFactor = preset.displacementCc / 350;
+  const compressionRatio = parseCompressionRatio(preset.compressionRatio);
+  // High-compression singles (e.g., KTM 390 12.6:1) generate sharper decompression drag
+  const compressionFactor = Math.pow(compressionRatio / 9.5, 1.32);
+  // Multi-cylinder engines spread pumping pulses smoother per cc than large singles
+  const cylinderFactor =
+    preset.cylinderCount === 1 ? 1.2 : preset.cylinderCount === 2 ? 0.95 : 0.78;
+  const bpFactor = Math.max(0.75, Math.min(1.15, exhaustBackpressure));
+
+  const rpmAboveIdle = Math.max(0, safeRpm - preset.idleRpm * 0.75);
+  const rpmSpan = Math.max(2500, preset.redlineRpm - preset.idleRpm * 0.75);
+  const rpmNorm = Math.min(1.3, rpmAboveIdle / rpmSpan);
+
+  // Base pumping + quadratic friction term at high piston speeds
+  const baseBrakeNm = 8.4 * displacementFactor * compressionFactor * cylinderFactor * bpFactor;
+  return baseBrakeNm * (0.32 + 0.95 * rpmNorm + 0.35 * rpmNorm * rpmNorm);
 }
 
 /**
@@ -211,14 +248,17 @@ export function computeLiveTorqueNm(
   preset: EnginePreset,
   rpm: number,
   throttle: number,
+  exhaust?: ExhaustProfile,
+  exhaustBackpressure?: number,
 ): number {
   const safeRpm = Math.max(0, rpm);
   if (safeRpm <= 250) {
     return 0;
   }
   const t = Math.max(0, Math.min(1, throttle));
-  const wotTq = computeWotTorqueNm(preset, safeRpm);
-  const brakeTq = computeEngineBrakeTorqueNm(preset, safeRpm);
+  const wotTq = computeWotTorqueNm(preset, safeRpm, exhaust);
+  const bp = exhaustBackpressure ?? exhaust?.backpressure ?? 1.0;
+  const brakeTq = computeEngineBrakeTorqueNm(preset, safeRpm, bp);
   const closedThrottleNet = -brakeTq;
   return closedThrottleNet + (wotTq - closedThrottleNet) * t;
 }
@@ -228,16 +268,18 @@ export function sampleDynoCurve(
   rpmMin = 1000,
   rpmMax?: number,
   stepRpm = 100,
+  exhaust?: ExhaustProfile,
 ): DynoSample[] {
   const maxRpm = rpmMax ?? preset.redlineRpm;
   const startRpm = Math.max(500, Math.min(rpmMin, maxRpm - stepRpm));
   const samples: DynoSample[] = [];
+  const bp = exhaust?.backpressure ?? 1.0;
 
   for (let r = startRpm; r <= maxRpm; r += stepRpm) {
-    const wotTorqueNm = computeWotTorqueNm(preset, r);
+    const wotTorqueNm = computeWotTorqueNm(preset, r, exhaust);
     const powerPs = torqueToPowerPs(wotTorqueNm, r);
     const powerKw = powerPsToKw(powerPs);
-    const engineBrakeNm = computeEngineBrakeTorqueNm(preset, r);
+    const engineBrakeNm = computeEngineBrakeTorqueNm(preset, r, bp);
     samples.push({
       rpm: r,
       wotTorqueNm,
@@ -249,22 +291,25 @@ export function sampleDynoCurve(
 
   const lastSample = samples[samples.length - 1];
   if (!lastSample || lastSample.rpm < maxRpm) {
-    const wotTorqueNm = computeWotTorqueNm(preset, maxRpm);
+    const wotTorqueNm = computeWotTorqueNm(preset, maxRpm, exhaust);
     const powerPs = torqueToPowerPs(wotTorqueNm, maxRpm);
     samples.push({
       rpm: maxRpm,
       wotTorqueNm,
       powerPs,
       powerKw: powerPsToKw(powerPs),
-      engineBrakeNm: computeEngineBrakeTorqueNm(preset, maxRpm),
+      engineBrakeNm: computeEngineBrakeTorqueNm(preset, maxRpm, bp),
     });
   }
 
   return samples;
 }
 
-export function computeDynoPeaks(preset: EnginePreset): DynoPeakInfo {
-  const samples = sampleDynoCurve(preset, 1000, preset.redlineRpm, 50);
+export function computeDynoPeaks(
+  preset: EnginePreset,
+  exhaust?: ExhaustProfile,
+): DynoPeakInfo {
+  const samples = sampleDynoCurve(preset, 1000, preset.redlineRpm, 50, exhaust);
   let torqueNm = -1;
   let torqueRpm = preset.transmission.peakTorqueRpm;
   let powerPs = -1;

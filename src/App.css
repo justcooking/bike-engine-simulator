@@ -142,6 +142,7 @@
   width: 9px;
   height: 9px;
   border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .telemetry-strip {
@@ -172,9 +173,191 @@
   color: #f8fafc;
 }
 
+.metric-value.torque-pos {
+  color: #6ee7b7;
+}
+
+.metric-value.torque-neg {
+  color: #38bdf8;
+}
+
 .metric-sub {
   font-size: 12px;
   color: #94a3b8;
+}
+
+/* Bi-directional Torque Bar (Engine Braking vs Positive Drive) */
+.bipolar-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  background: #0b0f17;
+  border: 1px solid #263044;
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 2px 0;
+}
+
+.bipolar-center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #475569;
+  transform: translateX(-50%);
+  z-index: 2;
+}
+
+.bipolar-pos {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: #10b981;
+  transition: width 0.05s linear;
+}
+
+.bipolar-neg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(270deg, #38bdf8, #f59e0b);
+  transition: width 0.05s linear;
+}
+
+/* Exhaust & Acoustics Bench */
+.exhaust-bench {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.db-killer-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.db-killer-btn {
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid #334155;
+  background: #0d1017;
+  color: #e2e8f0;
+}
+
+.db-killer-btn.baffle-in {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: #10b981;
+  color: #a7f3d0;
+}
+
+.db-killer-btn.baffle-out {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+
+.db-killer-btn.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.exhaust-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+}
+
+.exhaust-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  background: #0e131d;
+  border: 1px solid #262f42;
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: #cbd5e1;
+  text-align: left;
+  cursor: pointer;
+}
+
+.exhaust-card:hover {
+  border-color: #475569;
+}
+
+.exhaust-card.selected {
+  background: #152236;
+  border-color: #38bdf8;
+  color: #f8fafc;
+}
+
+.exhaust-card-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+}
+
+.exhaust-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.material-pill {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 5px;
+  padding: 1px 6px;
+  color: #e2e8f0;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.exhaust-dyno-note {
+  font-size: 11px;
+  font-weight: 600;
+  color: #7dd3fc;
+}
+
+/* Live Sound Pressure Meter (dBA) */
+.spl-readout-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.spl-value {
+  font-size: 13px;
+  font-weight: 800;
+  color: #e2e8f0;
+}
+
+.spl-value.spl-crit {
+  color: #fca5a5;
+}
+
+.spl-meter-track {
+  width: 100%;
+  height: 6px;
+  background: #0b0f17;
+  border: 1px solid #263044;
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.spl-meter-fill {
+  height: 100%;
+  transition: width 0.05s linear;
 }
 
 .badges-row {

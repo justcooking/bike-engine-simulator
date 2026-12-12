@@ -1,5 +1,11 @@
 import { EnginePreset } from '../data/engines';
-import { computeLiveTorqueNm } from './dyno';
+import {
+  computeSoundPressureDba,
+  EXHAUST_PROFILES,
+  ExhaustProfile,
+  resolveExhaustAcoustics,
+} from '../data/exhausts';
+import { computeEngineBrakeTorqueNm, computeLiveTorqueNm } from './dyno';
 import { RiderInputState } from '../hooks/useRiderControls';
 
 export type DrivetrainMode = 'FREE_REV' | 'ROAD_DYNO';
@@ -17,6 +23,8 @@ export interface DrivetrainControls {
   inclinePct: number; // 0..12
   sprocketMod: SprocketMod;
   autoClutch: boolean;
+  exhaust?: ExhaustProfile;
+  dbKillerInstalled?: boolean;
 }
 
 export interface DrivetrainStepInput {
@@ -56,6 +64,9 @@ export interface DrivetrainStepOutput {
   stallEventOccurred: boolean;
   kickbackAngleDeg: number;
   engineTorqueNm: number;
+  engineBrakingTorqueNm: number;
+  isOverrunDecel: boolean;
+  soundPressureDba: number;
   driveForceN: number;
   resistForceN: number;
   brakeForceN: number;
@@ -151,6 +162,8 @@ export function computeEngineTorqueNm(
   preset: EnginePreset,
   rpm: number,
   effectiveThrottle: number,
+  exhaust?: ExhaustProfile,
+  exhaustBackpressure?: number,
 ): number {
   const clampedRpm = Math.max(0, rpm);
   const t = clamp(effectiveThrottle, 0, 1);
@@ -159,7 +172,13 @@ export function computeEngineTorqueNm(
     return 0;
   }
 
-  const blendedTorque = computeLiveTorqueNm(preset, clampedRpm, t);
+  const blendedTorque = computeLiveTorqueNm(
+    preset,
+    clampedRpm,
+    t,
+    exhaust,
+    exhaustBackpressure,
+  );
   const overRevScale =
     clampedRpm > preset.redlineRpm && blendedTorque > 0
       ? Math.max(
@@ -239,6 +258,10 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   const { preset, controls, riderInput } = input;
   const dt = clamp(input.dt, 0.001, 0.05);
 
+  const exhaust = controls.exhaust ?? EXHAUST_PROFILES[0];
+  const dbKillerInstalled = controls.dbKillerInstalled ?? true;
+  const resolvedExhaust = resolveExhaustAcoustics(exhaust, dbKillerInstalled);
+
   const { frontTeeth, rearTeeth, finalDriveRatio } = getEffectiveSprockets(
     preset,
     controls.sprocketMod,
@@ -282,8 +305,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   );
 
   // 2. Progressive clutch engagement (0 = pulled, 1 = fully coupled)
-  // Auto-Clutch feathers the launch zone in 1st gear at low speed so keyboard/mouse riders
-  // can shift N -> 1 and roll on W smoothly without stalling before touching throttle.
   let clutchEngagement = clamp(input.currentClutchEngagement, 0, 1);
   const inGear = controls.gearIndex >= 1;
 
@@ -296,7 +317,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     !riderInput.clutchDumpHeld &&
     coupledRpm < preset.idleRpm * 1.15
   ) {
-    // Smooth centrifugal/launch clutch feathering in 1st gear below lockup speed
     const gttLaunchFloor = preset.transmission.hasGTT && !riderInput.brakeHeld ? 0.45 : 0;
     const throttleFeather = clamp((throttle - 0.03) / 0.25, 0, 1);
     const targetEngagement = riderInput.brakeHeld
@@ -321,7 +341,9 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   const slipperClutchActive = slipperActiveTimerSec > 0;
 
   const starterAllowed =
-    controls.gearIndex === 0 || riderInput.clutchPulledHeld || (controls.autoClutch && clutchEngagement < 0.15);
+    controls.gearIndex === 0 ||
+    riderInput.clutchPulledHeld ||
+    (controls.autoClutch && clutchEngagement < 0.15);
   const starterInterlockBlocked = riderInput.starterHeld && !starterAllowed;
 
   let runState: EngineRunState = input.runState;
@@ -331,7 +353,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   let kickbackAngleDeg = input.kickbackAngleDeg;
   let workingRpm = input.currentRpm;
 
-  // 3. Engine run-state transitions (OFF / CRANKING / RUNNING / STALLED)
+  // 3. Engine run-state transitions
   if (runState === 'OFF' || runState === 'STALLED') {
     if (riderInput.starterHeld && starterAllowed) {
       runState = 'CRANKING';
@@ -367,7 +389,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     }
   }
 
-  // TVS GTT anti-stall crawl in Gears 1-3 at low/zero rider throttle without heavy braking
   const gttEligible =
     runState === 'RUNNING' &&
     controls.mode === 'ROAD_DYNO' &&
@@ -408,8 +429,9 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       ? Math.max(1650, massKg * 4.8)
       : 0;
 
-  // 5. Coupled rotational & linear kinematics (true clutch slip + lockup)
+  // 5. Coupled rotational & linear kinematics + physically scaled engine braking
   let engineTorqueNm = 0;
+  let engineBrakingTorqueNm = 0;
   let driveForceN = 0;
   let netAccelMps2 = 0;
   let nextSpeedMps = speedMpsBefore;
@@ -430,9 +452,18 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       preset,
       workingRpm,
       Math.max(effectiveThrottle, idleAssistThrottle),
+      exhaust,
+      resolvedExhaust.backpressure,
     );
     const flareBoost = flareTimerSec > 0 ? 1.35 : 1.0;
     engineTorqueNm = rawTorque * flareBoost;
+
+    // Explicit closed-throttle engine braking torque magnitude when throttle < 0.08 & rpm > idleRpm
+    if (effectiveThrottle < 0.08 && workingRpm > preset.idleRpm) {
+      const closedBlend = clamp((0.08 - effectiveThrottle) / 0.08, 0, 1);
+      engineBrakingTorqueNm =
+        computeEngineBrakeTorqueNm(preset, workingRpm, resolvedExhaust.backpressure) * closedBlend;
+    }
 
     if (controls.mode === 'FREE_REV') {
       nextSpeedMps = 0;
@@ -443,7 +474,8 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       const diffRpm = targetRevRpm - workingRpm;
       const maxRisePerSec =
         (1150 / Math.max(0.09, flywheelInertia)) * (0.4 + effectiveThrottle * 0.8);
-      const maxDropPerSec = 780 / Math.max(0.09, flywheelInertia);
+      const maxDropPerSec =
+        (720 / Math.max(0.09, flywheelInertia)) * (0.85 + resolvedExhaust.backpressure * 0.25);
       const stepRpm =
         diffRpm >= 0
           ? Math.min(diffRpm, maxRisePerSec * dt)
@@ -454,9 +486,13 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       const isLocked = clutchEngagement > 0.88 && Math.abs(slipRpmDiff) < 110;
 
       if (isLocked) {
-        // Clutch plates locked: engine torque drives rear wheel directly, RPM tracks wheel speed
+        // When engine braking is active (throttle < 0.08 & rpm > idleRpm), apply -engineBrakingTorqueNm * overallRatio
+        const effectiveDriveTorqueNm =
+          engineBrakingTorqueNm > 0 && engineTorqueNm < 0
+            ? -engineBrakingTorqueNm
+            : engineTorqueNm;
         const rawDriveForceN =
-          (engineTorqueNm * overallRatio * DRIVETRAIN_EFFICIENCY) / tireRadiusM;
+          (effectiveDriveTorqueNm * overallRatio * DRIVETRAIN_EFFICIENCY) / tireRadiusM;
         driveForceN = clamp(rawDriveForceN, -maxTireTractionN, maxTireTractionN);
 
         const rawAccel = (driveForceN - resistForceN - brakeForceN) / massKg;
@@ -485,11 +521,9 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
           nextRpm = clamp(updatedCoupled, 0, preset.maxRpm);
         }
       } else {
-        // Clutch plates slipping (launching from 0 km/h, feathering bite zone, or downshift slip)
         const effectiveClutchCap = maxClutchTorque * Math.pow(clutchEngagement, 1.45);
         let clutchTorqueNm = clamp(slipRpmDiff * 0.045, -effectiveClutchCap, effectiveClutchCap);
 
-        // Slipper clutch bleeds excess negative back-torque on aggressive downshift
         if (
           clutchTorqueNm < 0 &&
           preset.transmission.hasSlipperClutch &&
@@ -518,13 +552,11 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
           controls.sprocketMod,
         ).coupledRpm;
 
-        // Crankshaft angular acceleration from net torque (engine - clutch load) over flywheel inertia
         const netCrankTorque = engineTorqueNm - clutchTorqueNm;
         const alphaRadPerSec2 = netCrankTorque / Math.max(0.08, flywheelInertia);
         const dRpm = ((alphaRadPerSec2 * 60) / (2 * Math.PI)) * dt;
         const candidateRpm = workingRpm + dRpm;
 
-        // Prevent overshooting past lockup speed during slip
         if (
           (slipRpmDiff > 0 && candidateRpm <= updatedCoupled) ||
           (slipRpmDiff < 0 && candidateRpm >= updatedCoupled)
@@ -535,7 +567,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         }
       }
 
-      // Stall check: triggers if crank RPM is dragged below stall threshold with clutch engaged
       const stallCutoff =
         gttActive && !riderInput.brakeHeld ? GTT_HARD_BRAKE_STALL_RPM : STALL_RPM_THRESHOLD;
 
@@ -547,7 +578,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         nextSpeedMps = Math.max(0, nextSpeedMps - 4.2 * dt);
       }
     } else {
-      // Neutral or Clutch Disengaged: coast road speed, spin crank freely with flywheel inertia
       driveForceN = 0;
       const coastAccel = (-resistForceN - brakeForceN) / massKg;
       if (speedMpsBefore <= 0.01 && coastAccel < 0) {
@@ -585,7 +615,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     const crankRpm = STARTER_CRANK_TARGET_RPM + pulseWave * 30;
     nextRpm = workingRpm + (crankRpm - workingRpm) * clamp(dt * 12, 0, 1);
   } else {
-    // OFF or STALLED
     driveForceN = 0;
     const coastAccel = (-resistForceN - brakeForceN) / massKg;
     if (speedMpsBefore <= 0.01 && coastAccel < 0) {
@@ -602,6 +631,21 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       nextRpm = 0;
     }
   }
+
+  const isOverrunDecel =
+    runState === 'RUNNING' && throttle < 0.05 && nextRpm > 3200;
+
+  const soundPressureDba = computeSoundPressureDba({
+    exhaust,
+    dbKillerInstalled,
+    rpm: nextRpm,
+    idleRpm: preset.idleRpm,
+    redlineRpm: preset.redlineRpm,
+    throttle: effectiveThrottle,
+    isRunning: runState === 'RUNNING',
+    isCranking: runState === 'CRANKING',
+    popActive: false,
+  });
 
   return {
     runState,
@@ -622,6 +666,9 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     stallEventOccurred,
     kickbackAngleDeg,
     engineTorqueNm,
+    engineBrakingTorqueNm,
+    isOverrunDecel,
+    soundPressureDba,
     driveForceN,
     resistForceN,
     brakeForceN,

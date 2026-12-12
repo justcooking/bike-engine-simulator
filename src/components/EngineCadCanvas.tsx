@@ -3,6 +3,12 @@ import { EnginePreset } from '../data/engines';
 import { MechanicalStressReport } from '../physics/stress';
 import { EngineRunState, SprocketMod } from '../physics/drivetrain';
 
+export interface ExhaustFlameState {
+  intensity: number;
+  isBlueFlame: boolean;
+  timestampMs: number;
+}
+
 export interface EngineCadCanvasProps {
   preset: EnginePreset;
   crankAngleRef: React.MutableRefObject<number>;
@@ -18,6 +24,9 @@ export interface EngineCadCanvasProps {
   gttActive?: boolean;
   starterInterlockBlocked?: boolean;
   stallJoltActive?: boolean;
+  isOverrunDecel?: boolean;
+  engineBrakingTorqueNm?: number;
+  exhaustFlameRef?: React.MutableRefObject<ExhaustFlameState>;
 }
 
 function drawGearWheel(
@@ -108,6 +117,9 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
   gttActive = false,
   starterInterlockBlocked = false,
   stallJoltActive = false,
+  isOverrunDecel = false,
+  engineBrakingTorqueNm = 0,
+  exhaustFlameRef,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const propsRef = useRef({
@@ -124,6 +136,8 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
     gttActive,
     starterInterlockBlocked,
     stallJoltActive,
+    isOverrunDecel,
+    engineBrakingTorqueNm,
   });
 
   useEffect(() => {
@@ -141,6 +155,8 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
       gttActive,
       starterInterlockBlocked,
       stallJoltActive,
+      isOverrunDecel,
+      engineBrakingTorqueNm,
     };
   }, [
     preset,
@@ -156,6 +172,8 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
     gttActive,
     starterInterlockBlocked,
     stallJoltActive,
+    isOverrunDecel,
+    engineBrakingTorqueNm,
   ]);
 
   useEffect(() => {
@@ -199,6 +217,8 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         gttActive: curGtt,
         starterInterlockBlocked: curBlocked,
         stallJoltActive: curStallJolt,
+        isOverrunDecel: curOverrun,
+        engineBrakingTorqueNm: curBrakeTq,
       } = propsRef.current;
 
       const tSec = (now - startTs) / 1000;
@@ -214,7 +234,11 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         (pistonSpeedMps > 17 || curRpm >= p.redlineRpm * 0.85);
       const isRevLimiter = curRunState === 'RUNNING' && curRpm >= p.redlineRpm * 0.99;
 
-      // Mount shake: 14 Hz ±3.5px lugging judder vs high-RPM ±1px micro-buzz vs stall jolt
+      const flame = exhaustFlameRef?.current;
+      const flameAgeMs = flame ? now - flame.timestampMs : 9999;
+      const flameActive = flame && flameAgeMs >= 0 && flameAgeMs < 135;
+      const flameFade = flameActive ? Math.max(0, 1 - flameAgeMs / 135) * flame.intensity : 0;
+
       let blockShakeX = 0;
       let blockShakeY = 0;
       let blockRotRad = 0;
@@ -233,11 +257,9 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         blockShakeY = Math.cos(tSec * 135) * 0.9;
       }
 
-      // Background
       ctx.fillStyle = '#0b0f17';
       ctx.fillRect(0, 0, cssW, cssH);
 
-      // Subtle technical grid
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.06)';
       ctx.lineWidth = 1;
       for (let gx = 0; gx < cssW; gx += 28) {
@@ -283,7 +305,6 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
             )
           : 0;
 
-      // Damped virtual rubber engine mounts
       ctx.strokeStyle = isLuggingSevere ? '#ef4444' : '#475569';
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -298,18 +319,55 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
       const topDeckY = crankY - crankRadiusPx - rodLengthPx - 58;
       const deckHeight = crankY - crankRadiusPx - topDeckY;
 
-      // Crankcase & cylinder block shell
       ctx.fillStyle = isStalledOrOff ? '#0f131c' : '#121826';
       ctx.strokeStyle = isLuggingSevere
         ? '#f97316'
         : isHighStress
           ? '#ef4444'
-          : '#334155';
+          : curOverrun
+            ? '#38bdf8'
+            : '#334155';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.roundRect(bankLeft, topDeckY, totalBankW, deckHeight + 34, 8);
       ctx.fill();
       ctx.stroke();
+
+      // Exhaust port stub on right side of cylinder head
+      const portX = bankLeft + totalBankW;
+      const portY = topDeckY + 24;
+      ctx.fillStyle = '#1e293b';
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 1.3;
+      ctx.fillRect(portX, portY - 6, 16, 12);
+      ctx.strokeRect(portX, portY - 6, 16, 12);
+
+      // Synchronized overrun decel exhaust flame pop jet (blue/orange)
+      if (flameFade > 0.05) {
+        const jetLen = 16 + flameFade * 26;
+        const outerColor = flame?.isBlueFlame
+          ? `rgba(56, 189, 248, ${0.85 * flameFade})`
+          : `rgba(249, 115, 22, ${0.88 * flameFade})`;
+        const innerColor = flame?.isBlueFlame
+          ? `rgba(224, 242, 254, ${0.95 * flameFade})`
+          : `rgba(254, 240, 138, ${0.95 * flameFade})`;
+
+        ctx.fillStyle = outerColor;
+        ctx.beginPath();
+        ctx.moveTo(portX + 16, portY - 5);
+        ctx.lineTo(portX + 16 + jetLen, portY);
+        ctx.lineTo(portX + 16, portY + 5);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = innerColor;
+        ctx.beginPath();
+        ctx.moveTo(portX + 16, portY - 2.5);
+        ctx.lineTo(portX + 16 + jetLen * 0.62, portY);
+        ctx.lineTo(portX + 16, portY + 2.5);
+        ctx.closePath();
+        ctx.fill();
+      }
 
       const baseCrankDeg = crankAngleRef.current;
       for (let c = 0; c < cylCount; c++) {
@@ -323,7 +381,16 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         ctx.fillStyle = isStalledOrOff ? '#0b0e14' : '#090d14';
         ctx.fillRect(cx - boreWidthPx / 2, boreTop, boreWidthPx, boreBottom - boreTop);
 
-        // Cylinder-wall thermal friction gradient (amber -> crimson)
+        // Intake vacuum blue tint during closed-throttle engine braking overrun
+        if (curOverrun && curRunState === 'RUNNING') {
+          const vacGrad = ctx.createLinearGradient(cx, boreTop, cx, boreBottom);
+          vacGrad.addColorStop(0, 'rgba(56, 189, 248, 0.30)');
+          vacGrad.addColorStop(0.7, 'rgba(14, 165, 233, 0.12)');
+          vacGrad.addColorStop(1, 'rgba(14, 165, 233, 0.02)');
+          ctx.fillStyle = vacGrad;
+          ctx.fillRect(cx - boreWidthPx / 2, boreTop, boreWidthPx, boreBottom - boreTop);
+        }
+
         if (thermalHeat > 0.04) {
           const grad = ctx.createLinearGradient(cx, boreTop, cx, boreBottom);
           grad.addColorStop(0, `rgba(239, 68, 68, ${0.18 + thermalHeat * 0.48})`);
@@ -336,13 +403,14 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         ctx.strokeStyle =
           thermalHeat > 0.55
             ? 'rgba(239, 68, 68, 0.7)'
-            : thermalHeat > 0.2
-              ? 'rgba(245, 158, 11, 0.55)'
-              : 'rgba(148, 163, 184, 0.16)';
+            : curOverrun
+              ? 'rgba(56, 189, 248, 0.55)'
+              : thermalHeat > 0.2
+                ? 'rgba(245, 158, 11, 0.55)'
+                : 'rgba(148, 163, 184, 0.16)';
         ctx.lineWidth = 1.5;
         ctx.strokeRect(cx - boreWidthPx / 2, boreTop, boreWidthPx, boreBottom - boreTop);
 
-        // Pre-ignition detonation sparks before TDC when lugging > 0.35
         const preTdcWindow = cycleDeg >= 305 && cycleDeg <= 355;
         const sparkCutAtLimiter =
           isRevLimiter && Math.sin(tSec * 70 + c * 1.7) > 0.25;
@@ -355,7 +423,6 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
             boreWidthPx - 4,
             Math.max(12, boreBottom - boreTop - 22),
           );
-          // Jagged detonation spark bolt
           ctx.strokeStyle = '#fde047';
           ctx.lineWidth = 1.6;
           ctx.beginPath();
@@ -364,7 +431,15 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
           ctx.lineTo(cx - 2, boreTop + 15);
           ctx.lineTo(cx + 6, boreTop + 21);
           ctx.stroke();
-        } else if (curRunState === 'RUNNING' && !sparkCutAtLimiter && !curCut && cycleDeg >= 0 && cycleDeg <= 48 && curRpm > 80) {
+        } else if (
+          curRunState === 'RUNNING' &&
+          !curOverrun &&
+          !sparkCutAtLimiter &&
+          !curCut &&
+          cycleDeg >= 0 &&
+          cycleDeg <= 48 &&
+          curRpm > 80
+        ) {
           ctx.fillStyle = `rgba(245, 158, 11, ${0.22 + curThrottle * 0.35})`;
           ctx.fillRect(
             cx - boreWidthPx / 2 + 2,
@@ -373,7 +448,6 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
             Math.max(10, boreBottom - boreTop - 22),
           );
         } else if (sparkCutAtLimiter) {
-          // Dark unburnt fuel mist + orange exhaust flame pop on rev limiter cut
           ctx.fillStyle = 'rgba(30, 41, 59, 0.65)';
           ctx.fillRect(
             cx - boreWidthPx / 2 + 2,
@@ -398,7 +472,6 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         const clampedDx = Math.max(-rodLengthPx * 0.85, Math.min(rodLengthPx * 0.85, dx));
         const wristY = pinY - Math.sqrt(Math.max(1, rodLengthPx * rodLengthPx - clampedDx * clampedDx));
 
-        // Pulsing crimson/amber con-rod tensile G-load arrows at TDC
         const nearTdc = Math.cos(thetaRad) > 0.75 && curRpm > 2200;
         if (nearTdc || peakPistonGs > 2600) {
           ctx.strokeStyle = peakPistonGs > 3100 ? '#ef4444' : '#fb923c';
@@ -494,10 +567,28 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textAlign = 'left';
         ctx.fillText('LUGGING — DOWNSHIFT [A] OR INCREASE THROTTLE [W]', 16, 25);
+      } else if (curOverrun && curBrakeTq > 1) {
+        ctx.fillStyle = 'rgba(14, 165, 233, 0.2)';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(10, 10, splitX - 20, 24, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#bae6fd';
+        ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(
+          `OVERRUN VACUUM · ENGINE BRAKING -${curBrakeTq.toFixed(1)} Nm`,
+          16,
+          25,
+        );
       }
 
-      // Cockpit OIL & CHECK / STALL warning lamps at bottom-left of cutaway
-      const oilLit = curRunState === 'STALLED' || curRunState === 'OFF' || (curRunState === 'RUNNING' && curRpm < 650);
+      const oilLit =
+        curRunState === 'STALLED' ||
+        curRunState === 'OFF' ||
+        (curRunState === 'RUNNING' && curRpm < 650);
       const checkLit = curRunState === 'STALLED' || isLuggingSevere || isRevLimiter;
 
       ctx.fillStyle = oilLit ? 'rgba(239, 68, 68, 0.3)' : 'rgba(30, 41, 59, 0.5)';
@@ -523,7 +614,6 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
 
       ctx.restore();
 
-      // Divider
       ctx.strokeStyle = '#1e293b';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -548,7 +638,9 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
       const frontSprocketRad =
         overallRatio > 0 && isEngineLive
           ? crankRad / Math.max(0.4, p.transmission.primaryRatio * activeGearRatio)
-          : ((curSpeed * 1000) / 3600 / Math.max(0.25, p.chassis.tireCircumferenceM / (2 * Math.PI))) *
+          : ((curSpeed * 1000) /
+              3600 /
+              Math.max(0.25, p.chassis.tireCircumferenceM / (2 * Math.PI))) *
             finalRatio;
       const rearSprocketRad =
         overallRatio > 0 && isEngineLive
@@ -648,7 +740,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
 
     rafId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(rafId);
-  }, [crankAngleRef]);
+  }, [crankAngleRef, exhaustFlameRef]);
 
   return (
     <canvas

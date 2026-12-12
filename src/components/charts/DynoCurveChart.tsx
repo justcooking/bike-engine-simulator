@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ENGINE_PRESETS, EnginePreset } from '../../data/engines';
+import { ExhaustProfile } from '../../data/exhausts';
 import {
   computeDynoPeaks,
   computeLiveTorqueNm,
@@ -18,6 +19,7 @@ export interface DynoCurveChartProps {
   gearIndex: number;
   sprocketMod: SprocketMod;
   isStalled: boolean;
+  exhaust?: ExhaustProfile;
 }
 
 interface HoverReadout {
@@ -40,6 +42,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
   gearIndex,
   sprocketMod,
   isStalled,
+  exhaust,
 }) => {
   const [viewMode, setViewMode] = useState<DynoViewMode>('DUAL_AXIS');
   const [ghostId, setGhostId] = useState<string>('duke-390-single');
@@ -62,10 +65,10 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
   const wheelMultiplier = activeOverallRatio > 0 ? activeOverallRatio : 1;
 
   const samples = useMemo(
-    () => sampleDynoCurve(preset, RPM_AXIS_MIN, preset.redlineRpm, 100),
-    [preset],
+    () => sampleDynoCurve(preset, RPM_AXIS_MIN, preset.redlineRpm, 100, exhaust),
+    [preset, exhaust],
   );
-  const peaks = useMemo(() => computeDynoPeaks(preset), [preset]);
+  const peaks = useMemo(() => computeDynoPeaks(preset, exhaust), [preset, exhaust]);
 
   const ghostSamples = useMemo(() => {
     if (!ghostPreset) {
@@ -169,7 +172,6 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
       .join(' ');
   }, [ghostPreset, ghostSamples, viewMode, maxPowerScale]);
 
-  // 60fps DOM-only sync for live sweep line & operating dots (zero React state updates per frame)
   useEffect(() => {
     let rafId = 0;
 
@@ -179,7 +181,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
       const clampedRpm = Math.max(RPM_AXIS_MIN, Math.min(RPM_AXIS_MAX, curRpm));
       const x = toX(clampedRpm);
 
-      const liveTq = computeLiveTorqueNm(preset, curRpm, curThrottle);
+      const liveTq = computeLiveTorqueNm(preset, curRpm, curThrottle, exhaust);
       const displayTq =
         viewMode === 'WHEEL_TORQUE' ? Math.max(0, liveTq) * wheelMultiplier : Math.max(0, liveTq);
       const yTq = toTorqueY(displayTq);
@@ -205,7 +207,17 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
 
     rafId = requestAnimationFrame(updateDom);
     return () => cancelAnimationFrame(rafId);
-  }, [preset, rpmRef, throttleRef, isStalled, viewMode, wheelMultiplier, maxTorqueScale, maxPowerScale]);
+  }, [
+    preset,
+    exhaust,
+    rpmRef,
+    throttleRef,
+    isStalled,
+    viewMode,
+    wheelMultiplier,
+    maxTorqueScale,
+    maxPowerScale,
+  ]);
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const svg = svgRef.current;
@@ -222,9 +234,9 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
     const scrubbedRpm = Math.round(
       RPM_AXIS_MIN + ratio * (RPM_AXIS_MAX - RPM_AXIS_MIN),
     );
-    const wotTq = computeWotTorqueNm(preset, scrubbedRpm);
+    const wotTq = computeWotTorqueNm(preset, scrubbedRpm, exhaust);
     const wotPs = torqueToPowerPs(wotTq, scrubbedRpm);
-    const liveTq = computeLiveTorqueNm(preset, scrubbedRpm, throttleRef.current);
+    const liveTq = computeLiveTorqueNm(preset, scrubbedRpm, throttleRef.current, exhaust);
     const livePs = torqueToPowerPs(Math.max(0, liveTq), scrubbedRpm);
 
     setHoverData({
@@ -262,6 +274,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
             PS = (Nm × RPM) / 7023.5 · Peak τ {peaks.torqueNm.toFixed(1)} Nm @{' '}
             {peaks.torqueRpm.toLocaleString()} RPM · Peak P {peaks.powerPs.toFixed(1)} PS (
             {peaks.powerKw.toFixed(1)} kW) @ {peaks.powerRpm.toLocaleString()} RPM
+            {exhaust ? ` · ${exhaust.shortName}` : ''}
           </span>
         </div>
         <div className="ghost-select-wrap">
@@ -317,7 +330,6 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
         role="img"
         aria-label="Interactive RPM torque and power dynamometer curve"
       >
-        {/* Shaded Left Lugging Danger Zone (< lugRpmThreshold) */}
         <rect
           x={padLeft}
           y={padTop}
@@ -326,7 +338,6 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           fill="rgba(239, 68, 68, 0.09)"
         />
 
-        {/* Shaded Powerband Sweet-Spot Window (Peak Torque RPM -> Peak Power RPM) */}
         {sweetEndX > sweetStartX && (
           <rect
             x={sweetStartX}
@@ -337,7 +348,6 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           />
         )}
 
-        {/* Shaded Right Redline Zone (>= redlineRpm) */}
         {padLeft + plotW > redlineX && (
           <rect
             x={redlineX}
@@ -348,14 +358,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           />
         )}
 
-        {/* Zone captions */}
-        <text
-          x={padLeft + 6}
-          y={padTop + 12}
-          fill="#fca5a5"
-          fontSize="9"
-          fontWeight="700"
-        >
+        <text x={padLeft + 6} y={padTop + 12} fill="#fca5a5" fontSize="9" fontWeight="700">
           LUG ZONE
         </text>
         {sweetEndX - sweetStartX > 46 && (
@@ -382,7 +385,6 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           </text>
         )}
 
-        {/* Horizontal grid lines & Y labels */}
         {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
           const y = padTop + plotH * (1 - frac);
           const leftVal = Math.round(maxTorqueScale * frac);
@@ -423,7 +425,6 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           );
         })}
 
-        {/* Vertical RPM ticks */}
         {rpmTicks.map((tick) => {
           const x = toX(tick);
           return (
@@ -450,7 +451,6 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           );
         })}
 
-        {/* 7,023.5 RPM Crossover Line in Unified Scale mode */}
         {viewMode === 'UNIFIED_7023' && (
           <g>
             <line
@@ -475,7 +475,6 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           </g>
         )}
 
-        {/* Ghost overlay curves */}
         {ghostTorquePathD && (
           <path
             d={ghostTorquePathD}
@@ -495,17 +494,10 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           />
         )}
 
-        {/* Solid WOT Torque Curve */}
         {torquePathD && (
-          <path
-            d={torquePathD}
-            fill="none"
-            stroke={preset.accentColor}
-            strokeWidth="2.8"
-          />
+          <path d={torquePathD} fill="none" stroke={preset.accentColor} strokeWidth="2.8" />
         )}
 
-        {/* Dashed WOT Power Curve */}
         {powerPathD && (
           <path
             d={powerPathD}
@@ -516,7 +508,6 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           />
         )}
 
-        {/* Peak Torque Marker */}
         <circle
           cx={peakTqX}
           cy={peakTqY}
@@ -537,7 +528,6 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           Peak τ ({peaks.torqueNm.toFixed(1)} Nm)
         </text>
 
-        {/* Peak Power Marker */}
         {viewMode !== 'WHEEL_TORQUE' && (
           <>
             <circle
@@ -562,42 +552,13 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           </>
         )}
 
-        {/* Axes */}
-        <line
-          x1={padLeft}
-          y1={padTop}
-          x2={padLeft}
-          y2={padTop + plotH}
-          stroke="#475569"
-          strokeWidth="1.2"
-        />
-        <line
-          x1={padLeft}
-          y1={padTop + plotH}
-          x2={padLeft + plotW}
-          y2={padTop + plotH}
-          stroke="#475569"
-          strokeWidth="1.2"
-        />
+        <line x1={padLeft} y1={padTop} x2={padLeft} y2={padTop + plotH} stroke="#475569" strokeWidth="1.2" />
+        <line x1={padLeft} y1={padTop + plotH} x2={padLeft + plotW} y2={padTop + plotH} stroke="#475569" strokeWidth="1.2" />
         {viewMode !== 'WHEEL_TORQUE' && (
-          <line
-            x1={padLeft + plotW}
-            y1={padTop}
-            x2={padLeft + plotW}
-            y2={padTop + plotH}
-            stroke="#334155"
-            strokeWidth="1"
-          />
+          <line x1={padLeft + plotW} y1={padTop} x2={padLeft + plotW} y2={padTop + plotH} stroke="#334155" strokeWidth="1" />
         )}
 
-        <text
-          x={padLeft + plotW / 2}
-          y={height - 5}
-          textAnchor="middle"
-          fill="#cbd5e1"
-          fontSize="10"
-          fontWeight="600"
-        >
+        <text x={padLeft + plotW / 2} y={height - 5} textAnchor="middle" fill="#cbd5e1" fontSize="10" fontWeight="600">
           Engine Speed (RPM)
         </text>
         <text
@@ -627,7 +588,6 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           </text>
         )}
 
-        {/* 60fps Live Sweep Line & Dual Operating Dots */}
         <line
           ref={sweepLineRef}
           x1={toX(RPM_AXIS_MIN)}

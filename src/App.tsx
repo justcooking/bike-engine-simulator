@@ -178,6 +178,7 @@ export function App() {
   const [sprocketMod, setSprocketMod] = useState<SprocketMod>({ frontDelta: 0, rearDelta: 0 });
   const [muted, setMuted] = useState<boolean>(false);
   const [stallJoltActive, setStallJoltActive] = useState<boolean>(false);
+  const [mobileTab, setMobileTab] = useState<'lab' | 'charts' | 'setup'>('lab');
   const [showTutorial, setShowTutorial] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(TUTORIAL_STORAGE_KEY) !== '1';
@@ -607,7 +608,7 @@ export function App() {
   const dbaBarPct = Math.max(0, Math.min(100, ((telemetry.soundPressureDba - 40) / 76) * 100));
 
   return (
-    <div className="lab-shell" onPointerDown={ensureAudio}>
+    <div className="lab-shell" data-mobile-tab={mobileTab} onPointerDown={ensureAudio}>
       <header className="lab-header">
         <div>
           <p className="eyebrow">POWERTRAIN &amp; DYNAMICS SIMULATION LAB</p>
@@ -759,8 +760,38 @@ export function App() {
         </div>
       </section>
 
+      <div className="mobile-tab-bar" role="tablist" aria-label="Mobile View Switcher">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'lab'}
+          className={mobileTab === 'lab' ? 'active' : ''}
+          onClick={() => setMobileTab('lab')}
+        >
+          Engine &amp; Scope
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'charts'}
+          className={mobileTab === 'charts' ? 'active' : ''}
+          onClick={() => setMobileTab('charts')}
+        >
+          Dyno &amp; Gears
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileTab === 'setup'}
+          className={mobileTab === 'setup' ? 'active' : ''}
+          onClick={() => setMobileTab('setup')}
+        >
+          Exhaust &amp; Setup
+        </button>
+      </div>
+
       {/* Exhaust & Acoustics Bench */}
-      <section className="panel exhaust-bench tabular-nums" aria-label="Exhaust and Acoustics Bench">
+      <section className="panel exhaust-bench tabular-nums mob-section-setup" aria-label="Exhaust and Acoustics Bench">
         <div className="panel-head-inline">
           <div>
             <h2>Exhaust &amp; Acoustics Bench (Web Audio Waveguide)</h2>
@@ -833,7 +864,7 @@ export function App() {
 
       <main className="main-grid">
         <div className="visual-column">
-          <div className="panel">
+          <div className="panel mob-section-lab">
             <div className="panel-head">
               <h2>Cutaway Mechanism &amp; Sprocket Ratio CAD</h2>
               <span className="panel-meta">
@@ -861,7 +892,7 @@ export function App() {
             />
           </div>
 
-          <div className="panel">
+          <div className="panel mob-section-charts">
             <DynoCurveChart
               preset={preset}
               rpmRef={rpmRef}
@@ -873,7 +904,7 @@ export function App() {
             />
           </div>
 
-          <div className="panel">
+          <div className="panel mob-section-charts">
             <GearingSawtoothChart
               preset={preset}
               sprocketMod={sprocketMod}
@@ -883,7 +914,7 @@ export function App() {
             />
           </div>
 
-          <div className="sub-visuals">
+          <div className="sub-visuals mob-section-lab">
             <div className="panel">
               <div className="panel-head">
                 <h3>Firing &amp; Crank Phase</h3>
@@ -925,7 +956,7 @@ export function App() {
           </div>
         </div>
 
-        <aside className="controls-column">
+        <aside className="controls-column mob-section-setup">
           <div className="panel tabular-nums">
             <div className="panel-head-inline">
               <h2>3-Axis Stress Telemetry HUD</h2>
@@ -1077,7 +1108,7 @@ export function App() {
       />
 
       <footer className="cockpit-bar tabular-nums" aria-label="Handlebar Cockpit Controls">
-        <div className="cockpit-group">
+        <div className="cockpit-group cockpit-ignition">
           <button
             type="button"
             className={`cockpit-btn starter-btn ${rider.starterHeldUi ? 'active-gold' : ''}`}
@@ -1086,25 +1117,26 @@ export function App() {
             onPointerLeave={() => rider.setStarterHold(false)}
             onPointerCancel={() => rider.setStarterHold(false)}
           >
-            [E] Starter
+            <span className="key-hint">[E] </span>Starter
           </button>
           <button
             type="button"
             className="cockpit-btn kill-btn"
             onClick={rider.triggerKillswitch}
           >
-            [K] Kill
+            <span className="key-hint">[K] </span>Kill
           </button>
         </div>
 
-        <div className="cockpit-group clutch-group">
+        <div className="cockpit-group clutch-group cockpit-clutch">
           <button
             type="button"
-            className={`cockpit-btn ${autoClutch ? 'active-emerald' : 'active-amber'}`}
+            className={`cockpit-btn auto-clutch-btn ${autoClutch ? 'active-emerald' : 'active-amber'}`}
             onClick={() => setAutoClutch((prev) => !prev)}
             title="Auto-Clutch feathers 1st-gear launch smoothly when you twist W; switch to Manual Clutch to practice raw Space-bar clutch launches and stalls."
           >
-            {autoClutch ? 'Launch: Auto-Clutch' : 'Launch: Manual Clutch'}
+            <span className="key-hint">Launch: </span>
+            {autoClutch ? 'Auto-Clutch' : 'Manual Clutch'}
           </button>
           <button
             type="button"
@@ -1114,7 +1146,7 @@ export function App() {
             onPointerLeave={() => rider.setClutchPulledHold(false)}
             onPointerCancel={() => rider.setClutchPulledHold(false)}
           >
-            [Space] Clutch ({frictionBitePct}%)
+            <span className="key-hint">[Space] </span>Clutch ({frictionBitePct}%)
           </button>
           <div className="bite-bar-wrap" title="Clutch Friction-Zone Bite">
             <div className="bite-bar-labels">
@@ -1130,23 +1162,23 @@ export function App() {
           </div>
         </div>
 
-        <div className="cockpit-group">
+        <div className="cockpit-group cockpit-gears">
           <button type="button" className="cockpit-btn gear-step" onClick={rider.triggerDownshift}>
-            [A] Gear ↓
+            <span className="key-hint">[A] </span>Gear ↓
           </button>
           <button
             type="button"
             className={`cockpit-btn gear-step ${gearIndex === 0 ? 'active-amber' : ''}`}
             onClick={rider.triggerNeutral}
           >
-            [N]
+            N
           </button>
           <button type="button" className="cockpit-btn gear-step" onClick={rider.triggerUpshift}>
-            [D] Gear ↑
+            <span className="key-hint">[D] </span>Gear ↑
           </button>
         </div>
 
-        <div className="cockpit-group throttle-group">
+        <div className="cockpit-group throttle-group cockpit-throttle">
           <button
             type="button"
             className={`cockpit-btn throttle-hold-btn ${rider.throttleUpHeldUi ? 'active-emerald' : ''}`}
@@ -1155,7 +1187,7 @@ export function App() {
             onPointerLeave={() => rider.setThrottleUpHold(false)}
             onPointerCancel={() => rider.setThrottleUpHold(false)}
           >
-            [Hold W] + Throttle
+            <span className="key-hint">[Hold W] </span>+ Throttle
           </button>
           <button
             type="button"
@@ -1163,8 +1195,8 @@ export function App() {
             onClick={() => rider.toggleLockThrottle(throttleRef.current)}
           >
             {rider.lockedThrottleUi > 0.01
-              ? `[L] Unlock (${Math.round(rider.lockedThrottleUi * 100)}%)`
-              : '[L] Maintain'}
+              ? `Unlock (${Math.round(rider.lockedThrottleUi * 100)}%)`
+              : 'Lock'}
           </button>
           <div className="throttle-meter-wrap">
             <div className="throttle-meter-track">
@@ -1191,7 +1223,7 @@ export function App() {
           </div>
         </div>
 
-        <div className="cockpit-group">
+        <div className="cockpit-group cockpit-brake">
           <button
             type="button"
             className={`cockpit-btn brake-btn ${rider.brakeHeldUi ? 'active-red' : ''}`}
@@ -1200,7 +1232,7 @@ export function App() {
             onPointerLeave={() => rider.setBrakeHold(false)}
             onPointerCancel={() => rider.setBrakeHold(false)}
           >
-            [Hold S] Brake
+            <span className="key-hint">[Hold S] </span>Brake
           </button>
         </div>
       </footer>

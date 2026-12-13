@@ -1013,22 +1013,34 @@
   border-radius: 8px;
 }
 
+.mobile-tab-bar {
+  display: none;
+}
+
+.visual-column,
+.controls-column,
+.panel,
+.sub-visuals > * {
+  min-width: 0;
+}
+
 /* ==========================================================================
    Smartphone-First Responsive Layout (<= 640px)
    ========================================================================== */
 @media (max-width: 640px) {
   .lab-shell {
-    padding: 10px 10px 152px;
-    gap: 10px;
+    padding: 8px 8px 118px;
+    gap: 8px;
+    overflow-x: hidden;
   }
 
   .lab-header {
-    padding: 12px;
-    gap: 10px;
+    padding: 10px 12px;
+    gap: 8px;
   }
 
   .lab-header h1 {
-    font-size: 16px;
+    font-size: 15px;
     line-height: 1.25;
   }
 
@@ -1044,17 +1056,17 @@
 
   .mode-toggle button {
     flex: 1 1 0;
-    padding: 7px 8px;
+    padding: 6px 6px;
     font-size: 11px;
   }
 
   .audio-btn,
   .guide-btn {
-    padding: 7px 10px;
+    padding: 6px 9px;
     font-size: 11px;
   }
 
-  /* Horizontal swipeable bike & scenario strips so the CAD stays above the fold */
+  /* Horizontal swipeable bike & scenario strips */
   .preset-bar,
   .scenario-bar {
     flex-wrap: nowrap;
@@ -1077,41 +1089,84 @@
 
   .preset-chip,
   .scenario-chip {
-    padding: 6px 11px;
-    font-size: 11.5px;
+    padding: 5px 10px;
+    font-size: 11px;
   }
 
   /* Compact 2-column instrument telemetry grid */
   .telemetry-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+    gap: 6px;
   }
 
   .metric-card {
-    padding: 10px 11px;
+    padding: 8px 10px;
   }
 
   .metric-label {
-    font-size: 10px;
+    font-size: 9.5px;
   }
 
   .metric-value {
-    font-size: 15px;
+    font-size: 14px;
+  }
+
+  /* Mobile 3-tab view switcher */
+  .mobile-tab-bar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    background: #0d1017;
+    border: 1px solid #262d3d;
+    border-radius: 10px;
+    padding: 4px;
+  }
+
+  .mobile-tab-bar button {
+    background: transparent;
+    border: none;
+    color: #94a3b8;
+    border-radius: 7px;
+    padding: 8px 4px;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .mobile-tab-bar button.active {
+    background: #1d4ed8;
+    color: #ffffff;
+  }
+
+  .lab-shell[data-mobile-tab='lab'] .mob-section-charts,
+  .lab-shell[data-mobile-tab='lab'] .mob-section-setup {
+    display: none;
+  }
+
+  .lab-shell[data-mobile-tab='charts'] .mob-section-lab,
+  .lab-shell[data-mobile-tab='charts'] .mob-section-setup {
+    display: none;
+  }
+
+  .lab-shell[data-mobile-tab='setup'] .mob-section-lab,
+  .lab-shell[data-mobile-tab='setup'] .mob-section-charts {
+    display: none;
   }
 
   .panel {
-    padding: 12px;
+    padding: 10px;
     border-radius: 10px;
   }
 
   .panel-head {
     flex-direction: column;
     align-items: flex-start;
-    gap: 4px;
+    gap: 3px;
   }
 
   .engine-cad-canvas {
-    height: 240px;
+    height: 235px;
   }
 
   .exhaust-cards {
@@ -1125,54 +1180,100 @@
     padding: 6px 8px;
   }
 
-  .hint-text {
+  .hint-text,
+  .key-hint {
     display: none;
   }
 
-  /* Thumb-zone 2-row handlebar cockpit bar */
+  /* Compact 2-row Handlebar Cockpit Grid */
   .cockpit-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-areas:
+      'ignition gears'
+      'throttle clutch'
+      'brake clutch';
+    gap: 6px;
     padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
-    gap: 7px;
   }
 
-  .cockpit-group {
-    flex-wrap: wrap;
+  .cockpit-ignition {
+    grid-area: ignition;
+    display: flex;
+    gap: 4px;
+  }
+
+  .cockpit-gears {
+    grid-area: gears;
+    display: flex;
+    gap: 4px;
+    justify-content: flex-end;
+  }
+
+  .cockpit-throttle {
+    grid-area: throttle;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .cockpit-clutch {
+    grid-area: clutch;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .cockpit-brake {
+    grid-area: brake;
+    display: flex;
+  }
+
+  .cockpit-brake .brake-btn {
     width: 100%;
-    justify-content: space-between;
   }
 
   .cockpit-btn {
-    padding: 8px 9px;
+    padding: 7px 8px;
     font-size: 11px;
-    min-height: 36px;
+    min-height: 34px;
+    white-space: nowrap;
   }
 
+  .cockpit-ignition .cockpit-btn,
+  .cockpit-gears .cockpit-btn {
+    flex: 1 1 0;
+    padding: 7px 4px;
+  }
+
+  .auto-clutch-btn,
   .bite-bar-wrap {
-    width: 84px;
-  }
-
-  .throttle-group {
-    flex-wrap: nowrap;
-    gap: 5px;
+    display: none;
   }
 
   .throttle-meter-wrap {
     flex: 1 1 auto;
     width: auto;
-    min-width: 72px;
+    min-width: 44px;
+  }
+
+  .throttle-meter-meta {
+    font-size: 9.5px;
   }
 
   /* Pin tutorial card cleanly above mobile cockpit */
   .tutorial-card {
-    left: 10px;
-    right: 10px;
-    bottom: 146px;
+    left: 8px;
+    right: 8px;
+    bottom: 126px;
     width: auto;
     padding: 12px;
   }
 
   .tutorial-pill {
-    right: 10px;
-    bottom: 146px;
+    right: 8px;
+    bottom: 126px;
   }
 }

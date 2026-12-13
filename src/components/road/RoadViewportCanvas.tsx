@@ -485,7 +485,7 @@ export const RoadViewportCanvas: React.FC<RoadViewportCanvasProps> = ({
       frameAccentMat.color.set(p.accentColor);
 
       // Update continuous 3D road spline, curbs, guardrails & instanced props
-      track.update(ch.distanceM, rId, manIncline, tSec);
+      track.update(ch.distanceM, rId, manIncline, tSec, 'golden-dusk');
 
       // Update exhaust canister silhouette & material when swapped live
       if (lastExhaustId !== ex.id) {

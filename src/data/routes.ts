@@ -1,6 +1,6 @@
 export type RoadRouteId = 'malabar-nh66' | 'western-ghats' | 'dyno-strip';
 
-export type RoadCameraMode = 'pov' | 'side' | 'chase';
+export type RoadCameraMode = 'pov' | 'side' | 'chase' | 'orbit';
 
 export interface RoadRouteProfile {
   id: RoadRouteId;
@@ -83,12 +83,14 @@ export function getRouteSampleAtDistance(
     return {
       gradePct: clamp(manualInclinePct, 0, 16),
       curvature: 0,
-      sectionLabel: manualInclinePct > 0 ? `DYNO STRIP (+${manualInclinePct.toFixed(1)}%)` : 'ENDLESS DYNO STRAIGHT',
+      sectionLabel:
+        manualInclinePct > 0
+          ? `DYNO STRIP (+${manualInclinePct.toFixed(1)}%)`
+          : 'ENDLESS DYNO STRAIGHT',
     };
   }
 
   if (routeId === 'malabar-nh66') {
-    // First 260m flat launch straight for clean 0-100 km/h runs, then sweeping coastal curves
     if (d < 260) {
       return { gradePct: 0, curvature: 0, sectionLabel: 'NH-66 LAUNCH STRAIGHT' };
     }
@@ -111,7 +113,6 @@ export function getRouteSampleAtDistance(
     return { gradePct: 0, curvature: 0, sectionLabel: 'NH-66 TOP-SPEED STRAIGHT' };
   }
 
-  // Western Ghats Hairpin Climb (Wayanad Churam): 0% -> 9% -> 14% with tight hairpins
   if (d < 35) {
     return { gradePct: 0, curvature: 0, sectionLabel: 'CHURAM BASE STAGING' };
   }

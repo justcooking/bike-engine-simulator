@@ -80,7 +80,6 @@ export class EngineAudioController {
   private exhaustBus: GainNode | null = null;
   private cleanDriveGain: GainNode | null = null;
   private satDriveGain: GainNode | null = null;
-  private waveShaper: WaveShaperNode | null = null;
   private subBassFilter: BiquadFilterNode | null = null;
   private metallicRingFilter: BiquadFilterNode | null = null;
   private mufflerLowPass: BiquadFilterNode | null = null;
@@ -286,7 +285,6 @@ export class EngineAudioController {
     this.exhaustBus = exhaustBus;
     this.cleanDriveGain = cleanDriveGain;
     this.satDriveGain = satDriveGain;
-    this.waveShaper = waveShaper;
     this.subBassFilter = subBassFilter;
     this.metallicRingFilter = metallicRingFilter;
     this.mufflerLowPass = mufflerLowPass;
@@ -475,7 +473,6 @@ export class EngineAudioController {
     this.exhaustBus = null;
     this.cleanDriveGain = null;
     this.satDriveGain = null;
-    this.waveShaper = null;
     this.subBassFilter = null;
     this.metallicRingFilter = null;
     this.mufflerLowPass = null;
@@ -715,7 +712,12 @@ export class EngineAudioController {
             this.triggerCompressedAirPuff(params.rpm, false, true);
           }
         } else {
-          rampGainSmooth(this.firingGain.gain, Math.max(0.002, baseGain * 0.92), now, LIMITER_GAIN_RAMP_SEC);
+          rampGainSmooth(
+            this.firingGain.gain,
+            Math.max(0.002, baseGain * 0.92),
+            now,
+            LIMITER_GAIN_RAMP_SEC,
+          );
           rampGainSmooth(
             this.harmonicGain.gain,
             Math.max(0.002, harmonicBaseGain * 0.92),

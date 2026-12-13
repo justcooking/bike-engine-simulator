@@ -10,8 +10,8 @@ export interface RiderInputState {
   starterHeld: boolean;
   steerLeftHeld: boolean;
   steerRightHeld: boolean;
-  pointerSteerAxis: number; // -1 (left) .. +1 (right) from horizontal drag bar
-  lockedThrottle: number; // 0..1 (0 = unlocked / return-spring active)
+  pointerSteerAxis: number; // -1 (left) .. +1 (right)
+  lockedThrottle: number; // 0..1
 }
 
 export interface RiderControlHandlers {
@@ -21,6 +21,7 @@ export interface RiderControlHandlers {
   onKillswitch?: () => void;
   onCycleCamera?: () => void;
   onToggleWorkspace?: () => void;
+  onToggleHighBeam?: () => void;
   onFirstInteraction?: () => void;
   getCurrentThrottle?: () => number;
 }
@@ -326,6 +327,8 @@ export function useRiderControls(
           handlersRef.current.onNeutral?.();
         } else if (e.code === 'KeyV') {
           handlersRef.current.onCycleCamera?.();
+        } else if (e.code === 'KeyH') {
+          handlersRef.current.onToggleHighBeam?.();
         } else if (e.code === 'Tab') {
           handlersRef.current.onToggleWorkspace?.();
         }

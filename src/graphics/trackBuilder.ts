@@ -3,9 +3,11 @@ import { getRouteProfile, getRouteSampleAtDistance } from '../data/routes';
 import type { RoadRouteId } from '../data/routes';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 
+export type WeatherPreset = 'golden-dusk' | 'night-touge' | 'monsoon-wet';
+
 const SLICE_COUNT = 72;
-const SLICE_STEP_M = 3.2; // Covers ~230m of continuous road ahead
-const BEHIND_SLICES = 5; // 16m behind the bike for Side & Chase cameras
+const SLICE_STEP_M = 3.2;
+const BEHIND_SLICES = 5;
 const ROAD_HALF_WIDTH = 4.5;
 const CURB_WIDTH = 0.55;
 const TERRAIN_EXTENT = 38;
@@ -15,11 +17,13 @@ const MAX_TREES = 48;
 
 export interface DynamicTrackSystem {
   group: THREE.Group;
+  setWeather: (weather: WeatherPreset) => void;
   update: (
     distanceM: number,
     routeId: RoadRouteId,
     manualInclinePct: number,
     timeSec: number,
+    weather: WeatherPreset,
   ) => void;
   dispose: () => void;
 }
@@ -70,7 +74,7 @@ export function createDynamicTrackSystem(
     roughnessMap: textures.asphalt.roughnessMap,
     bumpMap: textures.asphalt.bumpMap,
     bumpScale: 0.045,
-    roughness: 0.9,
+    roughness: 0.88,
     metalness: 0.08,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
@@ -106,7 +110,7 @@ export function createDynamicTrackSystem(
   rightTerrainMesh.frustumCulled = false;
   group.add(leftTerrainMesh, rightTerrainMesh);
 
-  // 4. Reflective Arabian Sea Water Plane (Malabar NH-66 Dusk)
+  // 4. Reflective Arabian Sea Water Plane (Malabar NH-66)
   const seaGeo = new THREE.PlaneGeometry(520, 460);
   const seaMat = new THREE.MeshStandardMaterial({
     color: 0x0b1f33,
@@ -120,7 +124,6 @@ export function createDynamicTrackSystem(
   seaMesh.position.set(140, -1.6, -120);
   group.add(seaMesh);
 
-  // Dusk Sun Disc over Arabian Sea
   const sunGeo = new THREE.CircleGeometry(18, 32);
   const sunMat = new THREE.MeshBasicMaterial({
     color: 0xfb923c,
@@ -130,7 +133,7 @@ export function createDynamicTrackSystem(
   sunMesh.position.set(78, 22, -235);
   group.add(sunMesh);
 
-  // 5. InstancedMesh: Glowing Cat's-Eye Lane Reflectors
+  // 5. InstancedMesh: Retro-Reflective Cat's-Eye Lane Reflectors
   const reflectorGeo = new THREE.BoxGeometry(0.18, 0.06, 0.28);
   const reflectorMat = new THREE.MeshStandardMaterial({
     color: 0xfde047,
@@ -143,7 +146,7 @@ export function createDynamicTrackSystem(
   reflectorInst.frustumCulled = false;
   group.add(reflectorInst);
 
-  // 6. InstancedMesh: Steel W-Beam Highway Guardrail Posts & Rails
+  // 6. InstancedMesh: Steel W-Beam Highway Guardrails
   const postGeo = new THREE.BoxGeometry(0.16, 0.85, 2.8);
   const postMat = new THREE.MeshStandardMaterial({
     map: textures.brushedMetal.albedoMap,
@@ -156,7 +159,7 @@ export function createDynamicTrackSystem(
   guardrailInst.frustumCulled = false;
   group.add(guardrailInst);
 
-  // 7. InstancedMesh: Western Ghats Trees / Roadside Silhouettes
+  // 7. InstancedMesh: Roadside Trees / Ghat Silhouettes
   const treeGeo = new THREE.ConeGeometry(2.4, 9.5, 6);
   const treeMat = new THREE.MeshStandardMaterial({
     color: 0x0f2a22,
@@ -167,18 +170,42 @@ export function createDynamicTrackSystem(
   treeInst.frustumCulled = false;
   group.add(treeInst);
 
-  // Pre-allocated scratch arrays & objects (0 per-frame GC allocations)
   const centerX = new Float32Array(SLICE_COUNT);
   const centerY = new Float32Array(SLICE_COUNT);
   const centerZ = new Float32Array(SLICE_COUNT);
   const yawArr = new Float32Array(SLICE_COUNT);
   const dummy = new THREE.Object3D();
 
+  const setWeather = (weather: WeatherPreset): void => {
+    if (weather === 'monsoon-wet') {
+      // Wet tarmac reflects sky, headlights, and shift-lights cleanly
+      roadMat.roughness = 0.24;
+      roadMat.metalness = 0.28;
+      roadMat.bumpScale = 0.022;
+      reflectorMat.emissiveIntensity = 2.6;
+      terrainMat.color.setHex(0x091117);
+    } else if (weather === 'night-touge') {
+      roadMat.roughness = 0.78;
+      roadMat.metalness = 0.12;
+      roadMat.bumpScale = 0.045;
+      reflectorMat.emissiveIntensity = 3.4;
+      terrainMat.color.setHex(0x06090e);
+    } else {
+      // Golden Dusk
+      roadMat.roughness = 0.86;
+      roadMat.metalness = 0.08;
+      roadMat.bumpScale = 0.045;
+      reflectorMat.emissiveIntensity = 2.0;
+      terrainMat.color.setHex(0x0d151c);
+    }
+  };
+
   const update = (
     distanceM: number,
     routeId: RoadRouteId,
     manualInclinePct: number,
     timeSec: number,
+    weather: WeatherPreset,
   ): void => {
     const profile = getRouteProfile(routeId);
     curbMat.color.set(profile.horizonAccentColor);
@@ -186,25 +213,22 @@ export function createDynamicTrackSystem(
     const isCoastal = routeId === 'malabar-nh66';
     const isGhats = routeId === 'western-ghats';
     seaMesh.visible = isCoastal;
-    sunMesh.visible = isCoastal;
+    sunMesh.visible = isCoastal && weather === 'golden-dusk';
     treeInst.visible = isGhats || isCoastal;
 
-    if (isCoastal) {
+    if (sunMesh.visible) {
       sunMesh.position.y = 20 + Math.sin(timeSec * 0.2) * 0.6;
     }
 
-    // Scroll asphalt UV seamlessly with distanceM
     textures.asphalt.albedoMap.offset.y = -(distanceM * 0.105) % 1;
     textures.asphalt.roughnessMap.offset.y = textures.asphalt.albedoMap.offset.y;
     textures.asphalt.bumpMap.offset.y = textures.asphalt.albedoMap.offset.y;
 
-    // Integrate local spline forward & backward around the bike's origin (index = BEHIND_SLICES)
     centerX[BEHIND_SLICES] = 0;
     centerY[BEHIND_SLICES] = 0;
     centerZ[BEHIND_SLICES] = 0;
     yawArr[BEHIND_SLICES] = 0;
 
-    // Forward integration (ahead of bike: -Z direction)
     let x = 0;
     let y = 0;
     let z = 0;
@@ -223,7 +247,6 @@ export function createDynamicTrackSystem(
       yawArr[i] = yaw;
     }
 
-    // Backward integration (behind bike: +Z direction)
     x = 0;
     y = 0;
     z = 0;
@@ -242,7 +265,6 @@ export function createDynamicTrackSystem(
       yawArr[i] = yaw;
     }
 
-    // Populate Road, Curb, and Terrain Ribbon vertex buffers in-place
     const roadPos = roadGeo.attributes.position as THREE.BufferAttribute;
     const lcPos = leftCurbGeo.attributes.position as THREE.BufferAttribute;
     const rcPos = rightCurbGeo.attributes.position as THREE.BufferAttribute;
@@ -295,7 +317,6 @@ export function createDynamicTrackSystem(
     ltPos.needsUpdate = true;
     rtPos.needsUpdate = true;
 
-    // Update InstancedMesh positions anchored to world-meter grid so they scroll past cleanly
     let refIdx = 0;
     let postIdx = 0;
     let treeIdx = 0;
@@ -333,7 +354,6 @@ export function createDynamicTrackSystem(
       return true;
     };
 
-    // Cat's-eye reflectors every 8m on both sides
     const refStep = 8;
     const firstRef = Math.floor(Math.max(0, distanceM - 8) / refStep) * refStep;
     for (let d = firstRef; d < distanceM + 215 && refIdx + 1 < MAX_REFLECTORS; d += refStep) {
@@ -347,7 +367,6 @@ export function createDynamicTrackSystem(
     reflectorInst.count = refIdx;
     reflectorInst.instanceMatrix.needsUpdate = true;
 
-    // Highway W-beam guardrails every 6m
     const railStep = 6;
     const firstRail = Math.floor(Math.max(0, distanceM - 12) / railStep) * railStep;
     for (let d = firstRail; d < distanceM + 205 && postIdx + 1 < MAX_POSTS; d += railStep) {
@@ -361,7 +380,6 @@ export function createDynamicTrackSystem(
     guardrailInst.count = postIdx;
     guardrailInst.instanceMatrix.needsUpdate = true;
 
-    // Roadside trees / ghat silhouettes every 14m
     if (treeInst.visible) {
       const treeStep = 14;
       const firstTree = Math.floor(Math.max(0, distanceM - 10) / treeStep) * treeStep;
@@ -381,6 +399,7 @@ export function createDynamicTrackSystem(
 
   return {
     group,
+    setWeather,
     update,
     dispose: () => {
       roadGeo.dispose();

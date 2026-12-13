@@ -11,11 +11,13 @@ import { FiringPhaseWheel } from './components/FiringPhaseWheel';
 import { OscilloscopeCanvas } from './components/OscilloscopeCanvas';
 import { GearingSawtoothChart } from './components/charts/GearingSawtoothChart';
 import { DynoCurveChart } from './components/charts/DynoCurveChart';
-import { RoadViewportCanvas } from './components/road/RoadViewportCanvas';
+import { RoadViewport3D } from './components/road/RoadViewport3D';
+import type { GraphicsQuality } from './components/road/RoadViewport3D';
 import { XRayEnginePip } from './components/road/XRayEnginePip';
 import { RidingTutorialOverlay } from './components/RidingTutorialOverlay';
 import { EngineAudioController } from './audio/EngineAudioController';
 import { useRiderControls } from './hooks/useRiderControls';
+import type { WeatherPreset } from './graphics/trackBuilder';
 import {
   applyGearShift,
   computeCoupledRpm,
@@ -42,9 +44,15 @@ type WorkspaceViewMode = 'LAB_BENCH' | 'ROAD_TRACK';
 const CAMERA_ORDER: readonly RoadCameraMode[] = ['pov', 'side', 'chase'];
 const CAMERA_LABELS: Record<RoadCameraMode, string> = {
   pov: 'Cam 1: Handlebar POV',
-  side: 'Cam 2: Side Suspension',
-  chase: 'Cam 3: Exhaust Chase',
+  side: 'Cam 2: 3D Chase Cam',
+  chase: 'Cam 3: Exhaust Action',
 };
+
+const WEATHER_OPTIONS: readonly { id: WeatherPreset; label: string }[] = [
+  { id: 'golden-dusk', label: 'Golden Dusk' },
+  { id: 'night-touge', label: 'Night Touge' },
+  { id: 'monsoon-wet', label: 'Monsoon Wet' },
+];
 
 interface TelemetrySnapshot {
   runState: EngineRunState;
@@ -201,6 +209,9 @@ export function App() {
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>('ROAD_TRACK');
   const [routeId, setRouteId] = useState<RoadRouteId>('malabar-nh66');
   const [cameraMode, setCameraMode] = useState<RoadCameraMode>('pov');
+  const [weather, setWeather] = useState<WeatherPreset>('golden-dusk');
+  const [highBeamOn, setHighBeamOn] = useState<boolean>(false);
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>('ultra');
   const [showXrayPip, setShowXrayPip] = useState<boolean>(true);
   const [benchDrawerOpen, setBenchDrawerOpen] = useState<boolean>(false);
 
@@ -284,6 +295,7 @@ export function App() {
   const isOverrunDecelLiveRef = useRef<boolean>(false);
   const slipperActiveLiveRef = useRef<boolean>(false);
   const gttActiveLiveRef = useRef<boolean>(false);
+  const stallJoltLiveRef = useRef<boolean>(false);
   const exhaustFlameRef = useRef<ExhaustFlameState>({
     intensity: 0,
     isBlueFlame: false,
@@ -307,6 +319,7 @@ export function App() {
       isOverrunDecelRef: isOverrunDecelLiveRef,
       slipperActiveRef: slipperActiveLiveRef,
       gttActiveRef: gttActiveLiveRef,
+      stallJoltActiveRef: stallJoltLiveRef,
     }),
     [],
   );
@@ -401,6 +414,10 @@ export function App() {
     });
   }, []);
 
+  const handleToggleHighBeam = useCallback(() => {
+    setHighBeamOn((prev) => !prev);
+  }, []);
+
   const getCurrentThrottle = useCallback(() => throttleRef.current, []);
 
   const rider = useRiderControls({
@@ -410,6 +427,7 @@ export function App() {
     onKillswitch: handleKillswitch,
     onCycleCamera: handleCycleCamera,
     onToggleWorkspace: handleToggleWorkspace,
+    onToggleHighBeam: handleToggleHighBeam,
     onFirstInteraction: ensureAudio,
     getCurrentThrottle,
   });
@@ -488,6 +506,7 @@ export function App() {
       shiftCutTimerRef.current = 0;
       slipperTimerRef.current = 0;
       kickbackAngleRef.current = 0;
+      stallJoltLiveRef.current = false;
       setStallJoltActive(false);
 
       setTelemetry(
@@ -523,6 +542,7 @@ export function App() {
       slipperTimerRef.current = 0;
       kickbackAngleRef.current = 0;
       chassisRef.current = createInitialChassisState();
+      stallJoltLiveRef.current = false;
       setStallJoltActive(false);
       const nextControls: DrivetrainControls = {
         ...controlsRef.current,
@@ -603,9 +623,13 @@ export function App() {
 
       if (step.stallEventOccurred) {
         clearThrottleLock();
+        stallJoltLiveRef.current = true;
         setStallJoltActive(true);
         window.clearTimeout(joltTimeoutId);
-        joltTimeoutId = window.setTimeout(() => setStallJoltActive(false), 380);
+        joltTimeoutId = window.setTimeout(() => {
+          stallJoltLiveRef.current = false;
+          setStallJoltActive(false);
+        }, 380);
       }
 
       const keySteer =
@@ -780,8 +804,8 @@ export function App() {
     <div className="lab-shell" data-mobile-tab={mobileTab} onPointerDown={ensureAudio}>
       <header className="lab-header">
         <div>
-          <p className="eyebrow">POWERTRAIN &amp; DYNAMICS SIMULATION LAB</p>
-          <h1>Stroke &amp; Firing — Playable Road Simulator ⇄ Dyno Bench</h1>
+          <p className="eyebrow">WEBGL PBR POWERTRAIN &amp; RIDING SIMULATOR</p>
+          <h1>Stroke &amp; Firing — 3D Road Simulator ⇄ Dyno Bench</h1>
         </div>
         <div className="header-controls">
           <div className="mode-toggle workspace-toggle" role="group" aria-label="Workspace View Mode">
@@ -789,9 +813,9 @@ export function App() {
               type="button"
               className={viewMode === 'ROAD_TRACK' ? 'active' : ''}
               onClick={() => handleSelectWorkspaceMode('ROAD_TRACK')}
-              title="Switch to Playable Road Simulator (Tab)"
+              title="Switch to 3D Road Simulator (Tab)"
             >
-              Road Simulator
+              3D Road Sim
             </button>
             <button
               type="button"
@@ -799,9 +823,37 @@ export function App() {
               onClick={() => handleSelectWorkspaceMode('LAB_BENCH')}
               title="Switch to Full Dyno & Gearing Bench (Tab)"
             >
-              Full Dyno &amp; Gearing Bench
+              Dyno Bench
             </button>
           </div>
+
+          {viewMode === 'ROAD_TRACK' && (
+            <>
+              <div className="mode-toggle" role="group" aria-label="Weather and Lighting Preset">
+                {WEATHER_OPTIONS.map((w) => (
+                  <button
+                    key={w.id}
+                    type="button"
+                    className={weather === w.id ? 'active' : ''}
+                    onClick={() => setWeather(w.id)}
+                  >
+                    {w.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className={`guide-btn ${graphicsQuality === 'ultra' ? 'pip-active' : ''}`}
+                onClick={() =>
+                  setGraphicsQuality((q) => (q === 'ultra' ? 'performance' : 'ultra'))
+                }
+                title="Toggle Ultra (PBR + HDR Bloom) vs Performance (60fps Laptop)"
+              >
+                {graphicsQuality === 'ultra' ? 'Graphics: Ultra (PBR + Bloom)' : 'Graphics: Performance (60fps)'}
+              </button>
+            </>
+          )}
+
           {viewMode === 'LAB_BENCH' && (
             <div className="mode-toggle" role="group" aria-label="Simulation Mode">
               <button
@@ -820,6 +872,7 @@ export function App() {
               </button>
             </div>
           )}
+
           <button
             type="button"
             className="guide-btn"
@@ -951,12 +1004,12 @@ export function App() {
         </div>
       </section>
 
-      {/* PLAYABLE ROAD SIMULATOR MODE STAGE */}
+      {/* 3D PBR ROAD SIMULATOR STAGE */}
       {viewMode === 'ROAD_TRACK' && (
-        <section className="panel road-track-panel tabular-nums" aria-label="Playable Road Simulator">
+        <section className="panel road-track-panel tabular-nums" aria-label="3D Road Simulator">
           <div className="panel-head-inline">
             <div className="route-selector-group">
-              <h2>Playable Road Viewport</h2>
+              <h2>3D PBR Road Viewport</h2>
               <div className="route-pills">
                 {ROAD_ROUTES.map((route) => (
                   <button
@@ -975,6 +1028,14 @@ export function App() {
               </div>
             </div>
             <div className="track-toolbar">
+              <button
+                type="button"
+                className={`link-btn ${highBeamOn ? 'pip-active' : ''}`}
+                onClick={handleToggleHighBeam}
+                title="Toggle LED Projector High-Beam (H)"
+              >
+                {highBeamOn ? '[H] High-Beam: ON' : '[H] High-Beam: LOW'}
+              </button>
               <button
                 type="button"
                 className={`link-btn ${showXrayPip ? 'pip-active' : ''}`}
@@ -996,11 +1057,14 @@ export function App() {
           </div>
 
           <div className="road-stage-wrap">
-            <RoadViewportCanvas
+            <RoadViewport3D
               preset={preset}
               exhaust={exhaust}
               routeId={routeId}
               cameraMode={cameraMode}
+              weather={weather}
+              highBeamOn={highBeamOn}
+              graphicsQuality={graphicsQuality}
               gearIndex={gearIndex}
               manualInclinePct={inclinePct}
               liveRefs={liveViewportRefs}
@@ -1106,7 +1170,7 @@ export function App() {
             )}
           </div>
 
-          {/* Collapsible Bottom Bench Drawer: Live Sprocket Tuning + Full Dyno & Sawtooth Charts */}
+          {/* Collapsible Bottom Bench Drawer */}
           {benchDrawerOpen && (
             <div className="bench-drawer-body">
               <div className="drawer-tuning-row">

@@ -31,8 +31,6 @@ interface HoverReadout {
   wheelTorqueNm: number;
 }
 
-const RPM_AXIS_MIN = 1000;
-const RPM_AXIS_MAX = 11500;
 const CROSSOVER_RPM_7023 = 7023.5;
 
 export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
@@ -45,7 +43,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
   exhaust,
 }) => {
   const [viewMode, setViewMode] = useState<DynoViewMode>('DUAL_AXIS');
-  const [ghostId, setGhostId] = useState<string>('duke-390-single');
+  const [ghostId, setGhostId] = useState<string>('none');
   const [hoverData, setHoverData] = useState<HoverReadout | null>(null);
 
   const sweepLineRef = useRef<SVGLineElement | null>(null);
@@ -60,13 +58,23 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
     return ENGINE_PRESETS.find((e) => e.id === ghostId) ?? null;
   }, [ghostId, preset.id]);
 
+  const axisMinRpm = useMemo(
+    () => Math.max(800, Math.floor((preset.idleRpm - 200) / 500) * 500),
+    [preset.idleRpm],
+  );
+
+  const axisMaxRpm = useMemo(() => {
+    const rawMax = Math.max(preset.maxRpm, ghostPreset ? ghostPreset.maxRpm : 0);
+    return Math.max(axisMinRpm + 2000, Math.ceil(rawMax / 1000) * 1000);
+  }, [preset.maxRpm, ghostPreset, axisMinRpm]);
+
   const effectiveGearIndex = gearIndex >= 1 ? gearIndex : 1;
   const activeOverallRatio = getOverallRatio(preset, effectiveGearIndex, sprocketMod);
   const wheelMultiplier = activeOverallRatio > 0 ? activeOverallRatio : 1;
 
   const samples = useMemo(
-    () => sampleDynoCurve(preset, RPM_AXIS_MIN, preset.redlineRpm, 100, exhaust),
-    [preset, exhaust],
+    () => sampleDynoCurve(preset, axisMinRpm, preset.redlineRpm, 100, exhaust),
+    [preset, axisMinRpm, exhaust],
   );
   const peaks = useMemo(() => computeDynoPeaks(preset, exhaust), [preset, exhaust]);
 
@@ -74,8 +82,8 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
     if (!ghostPreset) {
       return [];
     }
-    return sampleDynoCurve(ghostPreset, RPM_AXIS_MIN, ghostPreset.redlineRpm, 100);
-  }, [ghostPreset]);
+    return sampleDynoCurve(ghostPreset, axisMinRpm, ghostPreset.redlineRpm, 100);
+  }, [ghostPreset, axisMinRpm]);
 
   const width = 660;
   const height = 285;
@@ -115,8 +123,8 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
 
   const toX = (rpmVal: number) =>
     padLeft +
-    ((Math.max(RPM_AXIS_MIN, Math.min(RPM_AXIS_MAX, rpmVal)) - RPM_AXIS_MIN) /
-      (RPM_AXIS_MAX - RPM_AXIS_MIN)) *
+    ((Math.max(axisMinRpm, Math.min(axisMaxRpm, rpmVal)) - axisMinRpm) /
+      (axisMaxRpm - axisMinRpm)) *
       plotW;
 
   const toTorqueY = (tqVal: number) =>
@@ -136,7 +144,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
         return `${i === 0 ? 'M' : 'L'} ${toX(s.rpm).toFixed(1)} ${toTorqueY(yVal).toFixed(1)}`;
       })
       .join(' ');
-  }, [samples, viewMode, wheelMultiplier, maxTorqueScale]);
+  }, [samples, viewMode, wheelMultiplier, maxTorqueScale, axisMinRpm, axisMaxRpm]);
 
   const powerPathD = useMemo(() => {
     if (samples.length === 0 || viewMode === 'WHEEL_TORQUE') {
@@ -145,7 +153,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
     return samples
       .map((s, i) => `${i === 0 ? 'M' : 'L'} ${toX(s.rpm).toFixed(1)} ${toPowerY(s.powerPs).toFixed(1)}`)
       .join(' ');
-  }, [samples, viewMode, maxPowerScale]);
+  }, [samples, viewMode, maxPowerScale, axisMinRpm, axisMaxRpm]);
 
   const ghostTorquePathD = useMemo(() => {
     if (!ghostPreset || ghostSamples.length === 0) {
@@ -161,7 +169,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
         return `${i === 0 ? 'M' : 'L'} ${toX(s.rpm).toFixed(1)} ${toTorqueY(yVal).toFixed(1)}`;
       })
       .join(' ');
-  }, [ghostPreset, ghostSamples, viewMode, effectiveGearIndex, maxTorqueScale]);
+  }, [ghostPreset, ghostSamples, viewMode, effectiveGearIndex, maxTorqueScale, axisMinRpm, axisMaxRpm]);
 
   const ghostPowerPathD = useMemo(() => {
     if (!ghostPreset || ghostSamples.length === 0 || viewMode === 'WHEEL_TORQUE') {
@@ -170,7 +178,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
     return ghostSamples
       .map((s, i) => `${i === 0 ? 'M' : 'L'} ${toX(s.rpm).toFixed(1)} ${toPowerY(s.powerPs).toFixed(1)}`)
       .join(' ');
-  }, [ghostPreset, ghostSamples, viewMode, maxPowerScale]);
+  }, [ghostPreset, ghostSamples, viewMode, maxPowerScale, axisMinRpm, axisMaxRpm]);
 
   useEffect(() => {
     let rafId = 0;
@@ -178,7 +186,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
     const updateDom = () => {
       const curRpm = isStalled ? 0 : rpmRef.current;
       const curThrottle = isStalled ? 0 : throttleRef.current;
-      const clampedRpm = Math.max(RPM_AXIS_MIN, Math.min(RPM_AXIS_MAX, curRpm));
+      const clampedRpm = Math.max(axisMinRpm, Math.min(axisMaxRpm, curRpm));
       const x = toX(clampedRpm);
 
       const liveTq = computeLiveTorqueNm(preset, curRpm, curThrottle, exhaust);
@@ -217,6 +225,8 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
     wheelMultiplier,
     maxTorqueScale,
     maxPowerScale,
+    axisMinRpm,
+    axisMaxRpm,
   ]);
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -232,7 +242,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
     const clampedPlotX = Math.max(padLeft, Math.min(padLeft + plotW, viewX));
     const ratio = (clampedPlotX - padLeft) / plotW;
     const scrubbedRpm = Math.round(
-      RPM_AXIS_MIN + ratio * (RPM_AXIS_MAX - RPM_AXIS_MIN),
+      axisMinRpm + ratio * (axisMaxRpm - axisMinRpm),
     );
     const wotTq = computeWotTorqueNm(preset, scrubbedRpm, exhaust);
     const wotPs = torqueToPowerPs(wotTq, scrubbedRpm);
@@ -263,7 +273,15 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
   const peakPsX = toX(peaks.powerRpm);
   const peakPsY = toPowerY(peaks.powerPs);
 
-  const rpmTicks = [2000, 4000, 6000, 8000, 10000];
+  const rpmTicks = useMemo(() => {
+    const step = axisMaxRpm - axisMinRpm <= 7000 ? 1000 : 2000;
+    const ticks: number[] = [];
+    const first = Math.ceil((axisMinRpm + 200) / step) * step;
+    for (let t = first; t < axisMaxRpm; t += step) {
+      ticks.push(t);
+    }
+    return ticks;
+  }, [axisMinRpm, axisMaxRpm]);
 
   return (
     <div className="dyno-panel tabular-nums">
@@ -451,7 +469,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
           );
         })}
 
-        {viewMode === 'UNIFIED_7023' && (
+        {viewMode === 'UNIFIED_7023' && axisMaxRpm >= CROSSOVER_RPM_7023 && (
           <g>
             <line
               x1={crossoverX}
@@ -590,9 +608,9 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
 
         <line
           ref={sweepLineRef}
-          x1={toX(RPM_AXIS_MIN)}
+          x1={toX(axisMinRpm)}
           y1={padTop}
-          x2={toX(RPM_AXIS_MIN)}
+          x2={toX(axisMinRpm)}
           y2={padTop + plotH}
           stroke="rgba(250, 204, 21, 0.55)"
           strokeWidth="1.4"
@@ -600,7 +618,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
         />
         <circle
           ref={tqDotRef}
-          cx={toX(RPM_AXIS_MIN)}
+          cx={toX(axisMinRpm)}
           cy={toTorqueY(0)}
           r="5"
           fill="#fde047"
@@ -610,7 +628,7 @@ export const DynoCurveChart: React.FC<DynoCurveChartProps> = ({
         {viewMode !== 'WHEEL_TORQUE' && (
           <circle
             ref={psDotRef}
-            cx={toX(RPM_AXIS_MIN)}
+            cx={toX(axisMinRpm)}
             cy={toPowerY(0)}
             r="5"
             fill="#38bdf8"

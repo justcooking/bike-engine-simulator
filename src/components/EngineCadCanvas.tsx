@@ -745,7 +745,7 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
   return (
     <canvas
       ref={canvasRef}
-      style={{ width: '100%', height: '296px', display: 'block', borderRadius: '8px' }}
+      className="engine-cad-canvas"
     />
   );
 };

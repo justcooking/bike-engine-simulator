@@ -1005,3 +1005,174 @@
   color: #fde047;
   font-size: 10px;
 }
+
+.engine-cad-canvas {
+  width: 100%;
+  height: 296px;
+  display: block;
+  border-radius: 8px;
+}
+
+/* ==========================================================================
+   Smartphone-First Responsive Layout (<= 640px)
+   ========================================================================== */
+@media (max-width: 640px) {
+  .lab-shell {
+    padding: 10px 10px 152px;
+    gap: 10px;
+  }
+
+  .lab-header {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .lab-header h1 {
+    font-size: 16px;
+    line-height: 1.25;
+  }
+
+  .header-controls {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .mode-toggle {
+    flex: 1 1 auto;
+  }
+
+  .mode-toggle button {
+    flex: 1 1 0;
+    padding: 7px 8px;
+    font-size: 11px;
+  }
+
+  .audio-btn,
+  .guide-btn {
+    padding: 7px 10px;
+    font-size: 11px;
+  }
+
+  /* Horizontal swipeable bike & scenario strips so the CAD stays above the fold */
+  .preset-bar,
+  .scenario-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .preset-bar::-webkit-scrollbar,
+  .scenario-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .preset-chip,
+  .scenario-chip,
+  .scenario-label {
+    flex-shrink: 0;
+  }
+
+  .preset-chip,
+  .scenario-chip {
+    padding: 6px 11px;
+    font-size: 11.5px;
+  }
+
+  /* Compact 2-column instrument telemetry grid */
+  .telemetry-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .metric-card {
+    padding: 10px 11px;
+  }
+
+  .metric-label {
+    font-size: 10px;
+  }
+
+  .metric-value {
+    font-size: 15px;
+  }
+
+  .panel {
+    padding: 12px;
+    border-radius: 10px;
+  }
+
+  .panel-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .engine-cad-canvas {
+    height: 240px;
+  }
+
+  .exhaust-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .dyno-mode-tabs button {
+    flex: 1 1 auto;
+    font-size: 10.5px;
+    padding: 6px 8px;
+  }
+
+  .hint-text {
+    display: none;
+  }
+
+  /* Thumb-zone 2-row handlebar cockpit bar */
+  .cockpit-bar {
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    gap: 7px;
+  }
+
+  .cockpit-group {
+    flex-wrap: wrap;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .cockpit-btn {
+    padding: 8px 9px;
+    font-size: 11px;
+    min-height: 36px;
+  }
+
+  .bite-bar-wrap {
+    width: 84px;
+  }
+
+  .throttle-group {
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+
+  .throttle-meter-wrap {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 72px;
+  }
+
+  /* Pin tutorial card cleanly above mobile cockpit */
+  .tutorial-card {
+    left: 10px;
+    right: 10px;
+    bottom: 146px;
+    width: auto;
+    padding: 12px;
+  }
+
+  .tutorial-pill {
+    right: 10px;
+    bottom: 146px;
+  }
+}

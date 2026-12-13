@@ -46,11 +46,12 @@ interface BeforeInstallPromptEvent extends Event {
 
 type WorkspaceViewMode = 'LAB_BENCH' | 'ROAD_TRACK';
 
-const CAMERA_ORDER: readonly RoadCameraMode[] = ['pov', 'side', 'chase'];
+const CAMERA_ORDER: readonly RoadCameraMode[] = ['pov', 'side', 'chase', 'orbit'];
 const CAMERA_LABELS: Record<RoadCameraMode, string> = {
   pov: 'Cam 1: Handlebar POV',
   side: 'Cam 2: 3D Chase Cam',
-  chase: 'Cam 3: Exhaust Action',
+  chase: 'Cam 3: Low Side Exhaust',
+  orbit: 'Cam 4: 360° Orbit Cam',
 };
 
 const WEATHER_OPTIONS: readonly { id: WeatherPreset; label: string }[] = [
@@ -268,6 +269,7 @@ export function App() {
     }
     setIosInstallHint((prev) => !prev);
   }, [installPrompt]);
+
   const [showTutorial, setShowTutorial] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(TUTORIAL_STORAGE_KEY) !== '1';
@@ -1079,7 +1081,7 @@ export function App() {
         <section className="panel road-track-panel tabular-nums" aria-label="3D Road Simulator">
           <div className="panel-head-inline">
             <div className="route-selector-group">
-              <h2>3D PBR Road Viewport</h2>
+              <h2>3D Stylized Road Viewport</h2>
               <div className="route-pills">
                 {ROAD_ROUTES.map((route) => (
                   <button

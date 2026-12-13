@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ENGINE_PRESETS, EnginePreset } from './data/engines';
-import { EXHAUST_PROFILES, ExhaustProfile } from './data/exhausts';
-import { EngineCadCanvas, ExhaustFlameState } from './components/EngineCadCanvas';
+import { ENGINE_PRESETS, type EnginePreset } from './data/engines';
+import { EXHAUST_PROFILES, type ExhaustProfile } from './data/exhausts';
+import { EngineCadCanvas, type ExhaustFlameState } from './components/EngineCadCanvas';
 import { FiringPhaseWheel } from './components/FiringPhaseWheel';
 import { OscilloscopeCanvas } from './components/OscilloscopeCanvas';
 import { GearingSawtoothChart } from './components/charts/GearingSawtoothChart';
@@ -13,23 +13,23 @@ import { useRiderControls } from './hooks/useRiderControls';
 import {
   applyGearShift,
   computeCoupledRpm,
-  DrivetrainControls,
-  DrivetrainMode,
-  EngineRunState,
+  type DrivetrainControls,
+  type DrivetrainMode,
+  type EngineRunState,
   getEffectiveSprockets,
   getOverallRatio,
-  SprocketMod,
+  type SprocketMod,
   stepDrivetrainPhysics,
 } from './physics/drivetrain';
 import {
-  ChassisState,
+  type ChassisState,
   createInitialChassisState,
   getRoadGradePctAtDistance,
   ROAD_ROUTES,
-  RoadRouteId,
+  type RoadRouteId,
   stepChassisPhysics,
 } from './physics/chassis';
-import { evaluateMechanicalStress, MechanicalStressReport } from './physics/stress';
+import { evaluateMechanicalStress, type MechanicalStressReport } from './physics/stress';
 import './App.css';
 
 const TUTORIAL_STORAGE_KEY = 'bikeSimTutorialSeen_v1';

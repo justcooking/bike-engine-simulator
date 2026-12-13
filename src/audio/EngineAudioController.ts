@@ -1,7 +1,7 @@
-import { EngineRunState } from '../physics/drivetrain';
+import type { EngineRunState } from '../physics/drivetrain';
 import {
   EXHAUST_PROFILES,
-  ExhaustProfile,
+  type ExhaustProfile,
   resolveExhaustAcoustics,
 } from '../data/exhausts';
 

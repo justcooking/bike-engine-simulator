@@ -1,5 +1,5 @@
-import { EnginePreset } from '../data/engines';
-import { EngineRunState } from './drivetrain';
+import type { EnginePreset } from '../data/engines';
+import type { EngineRunState } from './drivetrain';
 
 export type RoadRouteId = 'flat-drag' | 'western-ghats';
 

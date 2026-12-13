@@ -1,9 +1,9 @@
 import React, { useEffect, useRef } from 'react';
-import { EnginePreset } from '../../data/engines';
-import { ExhaustProfile } from '../../data/exhausts';
-import { ChassisState, getRoadGradePctAtDistance, RoadRouteId } from '../../physics/chassis';
-import { EngineRunState } from '../../physics/drivetrain';
-import { ExhaustFlameState } from '../EngineCadCanvas';
+import type { EnginePreset } from '../../data/engines';
+import type { ExhaustProfile } from '../../data/exhausts';
+import { type ChassisState, getRoadGradePctAtDistance, type RoadRouteId } from '../../physics/chassis';
+import type { EngineRunState } from '../../physics/drivetrain';
+import type { ExhaustFlameState } from '../EngineCadCanvas';
 
 export interface RoadSimulatorCanvasProps {
   preset: EnginePreset;

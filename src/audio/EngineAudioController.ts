@@ -1,7 +1,7 @@
-import type { EngineRunState } from '../physics/drivetrain';
+import { EngineRunState } from '../physics/drivetrain';
 import {
   EXHAUST_PROFILES,
-  type ExhaustProfile,
+  ExhaustProfile,
   resolveExhaustAcoustics,
 } from '../data/exhausts';
 
@@ -16,6 +16,7 @@ export interface AudioUpdateParams {
   cylinderCount: number;
   strokeCycles: 2 | 4;
   baseToneHz: number;
+  speedMps?: number;
   dt?: number;
   runState?: EngineRunState;
   crankTimerSec?: number;
@@ -54,6 +55,10 @@ export class EngineAudioController {
   private noiseFilter: BiquadFilterNode | null = null;
   private noiseGain: GainNode | null = null;
 
+  // Aerodynamic wind-rush noise (v_mps^2 scaled)
+  private windFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
+
   // Acoustic exhaust waveguide & material formant chain
   private exhaustBus: GainNode | null = null;
   private cleanDriveGain: GainNode | null = null;
@@ -90,7 +95,7 @@ export class EngineAudioController {
     masterGain.gain.value = this.muted ? 0 : 0.36;
     masterGain.connect(ctx.destination);
 
-    // 1. Exhaust Bus -> Clean / Saturated WaveShaper blend (click-free drive modulation)
+    // 1. Exhaust Bus -> Clean / Saturated WaveShaper blend
     const exhaustBus = ctx.createGain();
     exhaustBus.gain.value = 1.0;
 
@@ -104,7 +109,7 @@ export class EngineAudioController {
     waveShaper.curve = createTanhCurve(0.85);
     waveShaper.oversample = '2x';
 
-    // 2. Material Formant Filters: Sub-bass thump -> Metallic canister ring -> Muffler low-pass
+    // 2. Material Formant Filters
     const subBassFilter = ctx.createBiquadFilter();
     subBassFilter.type = 'peaking';
     subBassFilter.frequency.value = 150;
@@ -122,7 +127,7 @@ export class EngineAudioController {
     mufflerLowPass.frequency.value = 680;
     mufflerLowPass.Q.value = 1.1;
 
-    // 3. Quarter-Wave Pipe Delay Resonator: delaySec = (4 * pipeLengthM) / 520 m/s
+    // 3. Quarter-Wave Pipe Delay Resonator
     const pipeDelay = ctx.createDelay(0.08);
     pipeDelay.delayTime.value = (4 * 0.95) / 520;
 
@@ -136,7 +141,6 @@ export class EngineAudioController {
     const pipeWetGain = ctx.createGain();
     pipeWetGain.gain.value = 0.42;
 
-    // Wire exhaust chain
     exhaustBus.connect(cleanDriveGain);
     exhaustBus.connect(waveShaper);
     waveShaper.connect(satDriveGain);
@@ -147,7 +151,6 @@ export class EngineAudioController {
     subBassFilter.connect(metallicRingFilter);
     metallicRingFilter.connect(mufflerLowPass);
 
-    // Dry + quarter-wave resonator parallel mix into master
     mufflerLowPass.connect(masterGain);
     mufflerLowPass.connect(pipeDelay);
     pipeDelay.connect(pipeDamping);
@@ -169,14 +172,12 @@ export class EngineAudioController {
     const harmonicGain = ctx.createGain();
     harmonicGain.gain.value = 0.001;
 
-    // Starter motor electric gear whine (~420 Hz)
     const starterOsc = ctx.createOscillator();
     starterOsc.type = 'sawtooth';
     starterOsc.frequency.value = 420;
     const starterGain = ctx.createGain();
     starterGain.gain.value = 0.001;
 
-    // Metallic knock / ping oscillator (700-1100 Hz under lugging)
     const knockOsc = ctx.createOscillator();
     knockOsc.type = 'square';
     knockOsc.frequency.value = 840;
@@ -202,6 +203,19 @@ export class EngineAudioController {
     const noiseGain = ctx.createGain();
     noiseGain.gain.value = 0.001;
 
+    // 5. Aerodynamic wind-rush bandpass noise branch
+    const windSource = ctx.createBufferSource();
+    windSource.buffer = noiseBuffer;
+    windSource.loop = true;
+
+    const windFilter = ctx.createBiquadFilter();
+    windFilter.type = 'bandpass';
+    windFilter.frequency.value = 320;
+    windFilter.Q.value = 0.75;
+
+    const windGain = ctx.createGain();
+    windGain.gain.value = 0.0005;
+
     firingOsc.connect(firingGain);
     firingGain.connect(exhaustBus);
 
@@ -211,6 +225,10 @@ export class EngineAudioController {
     noiseSource.connect(noiseFilter);
     noiseFilter.connect(noiseGain);
     noiseGain.connect(exhaustBus);
+
+    windSource.connect(windFilter);
+    windFilter.connect(windGain);
+    windGain.connect(masterGain);
 
     starterOsc.connect(starterGain);
     starterGain.connect(masterGain);
@@ -223,6 +241,7 @@ export class EngineAudioController {
     starterOsc.start();
     knockOsc.start();
     noiseSource.start();
+    windSource.start();
 
     if (ctx.state === 'suspended') {
       void ctx.resume();
@@ -251,6 +270,8 @@ export class EngineAudioController {
     this.knockGain = knockGain;
     this.noiseFilter = noiseFilter;
     this.noiseGain = noiseGain;
+    this.windFilter = windFilter;
+    this.windGain = windGain;
     this.isRunning = true;
   }
 
@@ -261,7 +282,6 @@ export class EngineAudioController {
     const now = this.ctx.currentTime;
     const safeIntensity = Math.max(0.25, Math.min(1.0, intensity));
 
-    // Sharp resonant unburnt-fuel crackle injected directly into the exhaust waveguide
     const burst = this.ctx.createBufferSource();
     burst.buffer = this.noiseBuffer;
 
@@ -278,7 +298,6 @@ export class EngineAudioController {
     burstGain.gain.linearRampToValueAtTime(0.45 * safeIntensity, now + 0.005);
     burstGain.gain.exponentialRampToValueAtTime(0.001, now + 0.065 + safeIntensity * 0.045);
 
-    // Low pressure thump accompanying the pop
     const thumpOsc = this.ctx.createOscillator();
     thumpOsc.type = 'triangle';
     thumpOsc.frequency.setValueAtTime(145, now);
@@ -373,6 +392,8 @@ export class EngineAudioController {
     this.knockGain = null;
     this.noiseFilter = null;
     this.noiseGain = null;
+    this.windFilter = null;
+    this.windGain = null;
     this.isRunning = false;
   }
 
@@ -409,7 +430,9 @@ export class EngineAudioController {
       !this.knockOsc ||
       !this.knockGain ||
       !this.noiseFilter ||
-      !this.noiseGain
+      !this.noiseGain ||
+      !this.windFilter ||
+      !this.windGain
     ) {
       return;
     }
@@ -428,7 +451,12 @@ export class EngineAudioController {
     const dbKillerInstalled = params.dbKillerInstalled ?? true;
     const acoustics = resolveExhaustAcoustics(exhaust, dbKillerInstalled);
 
-    // Click-free real-time exhaust waveguide & formant updates
+    // Aerodynamic wind-rush noise scaled by v_mps^2
+    const speedMps = Math.abs(params.speedMps ?? 0);
+    const windRatio = Math.min(1, (speedMps * speedMps) / (46 * 46));
+    this.windFilter.frequency.setTargetAtTime(260 + windRatio * 1450, now, 0.05);
+    this.windGain.gain.setTargetAtTime(0.0005 + windRatio * 0.11, now, 0.05);
+
     const loudnessGainBoost = Math.pow(10, acoustics.loudnessOffsetDb / 36);
     const targetMaster = this.muted ? 0 : Math.min(0.56, 0.34 * loudnessGainBoost);
     this.masterGain.gain.setTargetAtTime(targetMaster, now, 0.025);
@@ -496,7 +524,6 @@ export class EngineAudioController {
 
     const cutScale = shiftCutActive ? 0.22 : 1.0;
 
-    // Dynamic muffler cutoff tracks exhaust profile lowPassHz + RPM/throttle opening
     const dynamicCutoff = Math.min(
       9000,
       acoustics.lowPassHz * (0.48 + (params.rpm / 10500) * 0.45 + params.throttle * 0.42),
@@ -529,7 +556,6 @@ export class EngineAudioController {
       0.03,
     );
 
-    // Overrun Deceleration Pop & Flame Generator
     this.popCooldownSec = Math.max(0, this.popCooldownSec - dt);
     if (params.isOverrunDecel && params.rpm > 3400 && this.popCooldownSec <= 0) {
       const rpmIntensity = Math.max(0.25, Math.min(1.0, (params.rpm - 3200) / 5500));
@@ -538,7 +564,8 @@ export class EngineAudioController {
         const popIntensity = Math.min(1.0, 0.45 + rpmIntensity * 0.55);
         this.triggerOverrunPop(popIntensity, acoustics.metallicRingHz);
         this.popCooldownSec = 0.075 + Math.random() * 0.14;
-        const isBlueFlame = !exhaust.catInstalled && (exhaust.id === 'sc-project-crt' || acoustics.baffleRemoved);
+        const isBlueFlame =
+          !exhaust.catInstalled && (exhaust.id === 'sc-project-crt' || acoustics.baffleRemoved);
         params.onExhaustPop?.({
           intensity: popIntensity,
           isBlueFlame,

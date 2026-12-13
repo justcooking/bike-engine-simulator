@@ -1,29 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ENGINE_PRESETS, type EnginePreset } from './data/engines';
-import { EXHAUST_PROFILES, type ExhaustProfile } from './data/exhausts';
-import { EngineCadCanvas, type ExhaustFlameState } from './components/EngineCadCanvas';
+import { ENGINE_PRESETS, EnginePreset } from './data/engines';
+import { EXHAUST_PROFILES, ExhaustProfile } from './data/exhausts';
+import { EngineCadCanvas, ExhaustFlameState } from './components/EngineCadCanvas';
 import { FiringPhaseWheel } from './components/FiringPhaseWheel';
 import { OscilloscopeCanvas } from './components/OscilloscopeCanvas';
 import { GearingSawtoothChart } from './components/charts/GearingSawtoothChart';
 import { DynoCurveChart } from './components/charts/DynoCurveChart';
+import { RoadSimulatorCanvas } from './components/road/RoadSimulatorCanvas';
 import { RidingTutorialOverlay } from './components/RidingTutorialOverlay';
 import { EngineAudioController } from './audio/EngineAudioController';
 import { useRiderControls } from './hooks/useRiderControls';
 import {
   applyGearShift,
   computeCoupledRpm,
-  type DrivetrainControls,
-  type DrivetrainMode,
-  type EngineRunState,
+  DrivetrainControls,
+  DrivetrainMode,
+  EngineRunState,
   getEffectiveSprockets,
   getOverallRatio,
-  type SprocketMod,
+  SprocketMod,
   stepDrivetrainPhysics,
 } from './physics/drivetrain';
-import { evaluateMechanicalStress, type MechanicalStressReport } from './physics/stress';
+import {
+  ChassisState,
+  createInitialChassisState,
+  getRoadGradePctAtDistance,
+  ROAD_ROUTES,
+  RoadRouteId,
+  stepChassisPhysics,
+} from './physics/chassis';
+import { evaluateMechanicalStress, MechanicalStressReport } from './physics/stress';
 import './App.css';
 
 const TUTORIAL_STORAGE_KEY = 'bikeSimTutorialSeen_v1';
+
+type WorkspaceViewMode = 'LAB_BENCH' | 'ROAD_TRACK';
 
 interface TelemetrySnapshot {
   runState: EngineRunState;
@@ -45,6 +56,7 @@ interface TelemetrySnapshot {
   slipperClutchActive: boolean;
   gttActive: boolean;
   starterInterlockBlocked: boolean;
+  liveRoadGradePct: number;
   stress: MechanicalStressReport;
 }
 
@@ -153,6 +165,7 @@ function buildInitialTelemetry(
     slipperClutchActive: false,
     gttActive: false,
     starterInterlockBlocked: false,
+    liveRoadGradePct: controls.inclinePct,
     stress,
   };
 }
@@ -170,6 +183,10 @@ export function App() {
     [selectedExhaustId],
   );
   const [dbKillerInstalled, setDbKillerInstalled] = useState<boolean>(true);
+
+  const [viewMode, setViewMode] = useState<WorkspaceViewMode>('LAB_BENCH');
+  const [routeId, setRouteId] = useState<RoadRouteId>('flat-drag');
+  const [showXrayPip, setShowXrayPip] = useState<boolean>(true);
 
   const [mode, setMode] = useState<DrivetrainMode>('ROAD_DYNO');
   const [gearIndex, setGearIndex] = useState<number>(0);
@@ -201,6 +218,13 @@ export function App() {
     mutedRef.current = muted;
   }, [muted]);
 
+  const viewModeRef = useRef<WorkspaceViewMode>('LAB_BENCH');
+  const routeIdRef = useRef<RoadRouteId>('flat-drag');
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+    routeIdRef.current = routeId;
+  }, [viewMode, routeId]);
+
   const controlsRef = useRef<DrivetrainControls>({
     mode: 'ROAD_DYNO',
     gearIndex: 0,
@@ -209,6 +233,7 @@ export function App() {
     autoClutch: true,
     exhaust: EXHAUST_PROFILES[0],
     dbKillerInstalled: true,
+    allowHillRollback: false,
   });
 
   useEffect(() => {
@@ -220,8 +245,9 @@ export function App() {
       autoClutch,
       exhaust,
       dbKillerInstalled,
+      allowHillRollback: viewMode === 'ROAD_TRACK',
     };
-  }, [mode, gearIndex, inclinePct, sprocketMod, autoClutch, exhaust, dbKillerInstalled]);
+  }, [mode, gearIndex, inclinePct, sprocketMod, autoClutch, exhaust, dbKillerInstalled, viewMode]);
 
   const crankAngleRef = useRef<number>(0);
   const rpmRef = useRef<number>(preset.idleRpm);
@@ -234,6 +260,7 @@ export function App() {
   const shiftCutTimerRef = useRef<number>(0);
   const slipperTimerRef = useRef<number>(0);
   const kickbackAngleRef = useRef<number>(0);
+  const chassisRef = useRef<ChassisState>(createInitialChassisState());
   const exhaustFlameRef = useRef<ExhaustFlameState>({
     intensity: 0,
     isBlueFlame: false,
@@ -328,6 +355,30 @@ export function App() {
   const riderStateRef = rider.stateRef;
   const clearThrottleLock = rider.clearThrottleLock;
 
+  const resetRoadRun = useCallback(() => {
+    ensureAudio();
+    clearThrottleLock();
+    chassisRef.current = createInitialChassisState();
+    speedMpsRef.current = 0;
+    rpmRef.current = preset.idleRpm;
+    throttleRef.current = 0;
+    clutchEngagementRef.current = 0;
+    runStateRef.current = 'RUNNING';
+    setGearIndex(0);
+  }, [clearThrottleLock, ensureAudio, preset.idleRpm]);
+
+  const handleSelectWorkspaceMode = useCallback(
+    (nextMode: WorkspaceViewMode) => {
+      ensureAudio();
+      setViewMode(nextMode);
+      // Seamlessly ensure On-Road Dyno is active when entering Track Mode without touching RPM/speed/gear
+      if (nextMode === 'ROAD_TRACK' && mode === 'FREE_REV') {
+        setMode('ROAD_DYNO');
+      }
+    },
+    [ensureAudio, mode],
+  );
+
   const applyScenario = useCallback(
     (scenario: ScenarioPreset) => {
       ensureAudio();
@@ -355,6 +406,7 @@ export function App() {
         autoClutch: controlsRef.current.autoClutch,
         exhaust: controlsRef.current.exhaust,
         dbKillerInstalled: controlsRef.current.dbKillerInstalled,
+        allowHillRollback: viewModeRef.current === 'ROAD_TRACK',
       };
 
       clearThrottleLock();
@@ -409,6 +461,7 @@ export function App() {
       shiftCutTimerRef.current = 0;
       slipperTimerRef.current = 0;
       kickbackAngleRef.current = 0;
+      chassisRef.current = createInitialChassisState();
       setStallJoltActive(false);
       const nextControls: DrivetrainControls = {
         ...controlsRef.current,
@@ -454,9 +507,21 @@ export function App() {
       lastTime = now;
       const dt = Math.max(0.001, Math.min(0.05, rawDt));
 
+      // In Road Test Track Mode, procedural route grade overrides manual slider grade
+      const isTrackMode = viewModeRef.current === 'ROAD_TRACK';
+      const activeGradePct = isTrackMode
+        ? getRoadGradePctAtDistance(routeIdRef.current, chassisRef.current.distanceM)
+        : controlsRef.current.inclinePct;
+
+      const stepControls: DrivetrainControls = {
+        ...controlsRef.current,
+        inclinePct: activeGradePct,
+        allowHillRollback: isTrackMode,
+      };
+
       const step = stepDrivetrainPhysics({
         preset,
-        controls: controlsRef.current,
+        controls: stepControls,
         riderInput: riderStateRef.current,
         dt,
         currentThrottle: throttleRef.current,
@@ -478,6 +543,27 @@ export function App() {
         window.clearTimeout(joltTimeoutId);
         joltTimeoutId = window.setTimeout(() => setStallJoltActive(false), 380);
       }
+
+      // Step 2D Rigid-Body Chassis & Suspension continuously across both modes
+      const chassisOut = stepChassisPhysics({
+        preset,
+        routeId: routeIdRef.current,
+        dt,
+        speedMps: step.speedMps,
+        netAccelMps2: step.netAccelMps2,
+        driveForceN: step.driveForceN,
+        brakeForceN: step.brakeForceN,
+        engineBrakingTorqueNm: step.engineBrakingTorqueNm,
+        overallRatio: step.overallRatio,
+        slipperClutchActive: step.slipperClutchActive,
+        runState: step.runState,
+        clutchEngagement: step.clutchEngagement,
+        throttle: step.effectiveThrottle,
+        gearIndex: stepControls.gearIndex,
+        brakeHeld: riderStateRef.current.brakeHeld,
+        state: chassisRef.current,
+      });
+      chassisRef.current = chassisOut.state;
 
       runStateRef.current = step.runState;
       rpmRef.current = step.rpm;
@@ -502,9 +588,9 @@ export function App() {
         preset,
         rpm: step.rpm,
         throttle: step.effectiveThrottle,
-        gearIndex: controlsRef.current.gearIndex,
-        inclinePct: controlsRef.current.inclinePct,
-        speedKph: step.speedKph,
+        gearIndex: stepControls.gearIndex,
+        inclinePct: activeGradePct,
+        speedKph: Math.max(0, step.speedKph),
         isStalled: step.runState === 'STALLED' || step.runState === 'OFF',
       });
 
@@ -514,6 +600,7 @@ export function App() {
         cylinderCount: preset.cylinderCount,
         strokeCycles: preset.strokeCycles,
         baseToneHz: preset.exhaustToneHz,
+        speedMps: step.speedMps,
         dt,
         runState: step.runState,
         crankTimerSec: step.crankTimerSec,
@@ -558,6 +645,7 @@ export function App() {
           slipperClutchActive: step.slipperClutchActive,
           gttActive: step.gttActive,
           starterInterlockBlocked: step.starterInterlockBlocked,
+          liveRoadGradePct: activeGradePct,
           stress,
         });
       }
@@ -592,7 +680,6 @@ export function App() {
   const frictionBitePct = Math.round((1 - telemetry.clutchEngagement) * 100);
   const clutchEngagedPct = Math.round(telemetry.clutchEngagement * 100);
 
-  // Bi-directional torque bar percentages (0..50% each side of center)
   const peakRefTorque = Math.max(25, preset.transmission.peakTorqueNm);
   const isEngineBraking =
     telemetry.engineBrakingTorqueNm > 0.5 && telemetry.engineTorqueNm < 0;
@@ -602,7 +689,9 @@ export function App() {
   const positiveBarPct =
     displayTorqueNm > 0 ? Math.min(50, (displayTorqueNm / peakRefTorque) * 50) : 0;
   const negativeBarPct =
-    displayTorqueNm < 0 ? Math.min(50, (Math.abs(displayTorqueNm) / (peakRefTorque * 0.55)) * 50) : 0;
+    displayTorqueNm < 0
+      ? Math.min(50, (Math.abs(displayTorqueNm) / (peakRefTorque * 0.55)) * 50)
+      : 0;
 
   const isTrackOnlyLoud = telemetry.soundPressureDba >= 105;
   const dbaBarPct = Math.max(0, Math.min(100, ((telemetry.soundPressureDba - 40) / 76) * 100));
@@ -612,34 +701,52 @@ export function App() {
       <header className="lab-header">
         <div>
           <p className="eyebrow">POWERTRAIN &amp; DYNAMICS SIMULATION LAB</p>
-          <h1>Stroke &amp; Firing — Coupled Gearbox, Exhaust Waveguide &amp; Stress Lab</h1>
+          <h1>Stroke &amp; Firing — Coupled Gearbox, Exhaust Waveguide &amp; Track Lab</h1>
         </div>
         <div className="header-controls">
-          <div className="mode-toggle" role="group" aria-label="Simulation Mode">
+          <div className="mode-toggle workspace-toggle" role="group" aria-label="Workspace View Mode">
             <button
               type="button"
-              className={mode === 'ROAD_DYNO' ? 'active' : ''}
-              onClick={() => setMode('ROAD_DYNO')}
+              className={viewMode === 'LAB_BENCH' ? 'active' : ''}
+              onClick={() => handleSelectWorkspaceMode('LAB_BENCH')}
             >
-              On-Road Dyno
+              Lab Bench
             </button>
             <button
               type="button"
-              className={mode === 'FREE_REV' ? 'active' : ''}
-              onClick={() => setMode('FREE_REV')}
+              className={viewMode === 'ROAD_TRACK' ? 'active' : ''}
+              onClick={() => handleSelectWorkspaceMode('ROAD_TRACK')}
             >
-              Free-Rev Stand
+              Road Test Track
             </button>
           </div>
+          {viewMode === 'LAB_BENCH' && (
+            <div className="mode-toggle" role="group" aria-label="Simulation Mode">
+              <button
+                type="button"
+                className={mode === 'ROAD_DYNO' ? 'active' : ''}
+                onClick={() => setMode('ROAD_DYNO')}
+              >
+                On-Road Dyno
+              </button>
+              <button
+                type="button"
+                className={mode === 'FREE_REV' ? 'active' : ''}
+                onClick={() => setMode('FREE_REV')}
+              >
+                Free-Rev Stand
+              </button>
+            </div>
+          )}
           <button
             type="button"
             className="guide-btn"
             onClick={() => setShowTutorial((v) => !v)}
           >
-            {showTutorial ? 'Hide Guide' : '? Riding Guide'}
+            {showTutorial ? 'Hide Guide' : '? Guide'}
           </button>
           <button type="button" className="audio-btn" onClick={toggleMute}>
-            {muted ? 'Unmute Synth' : 'Mute Synth'}
+            {muted ? 'Unmute' : 'Mute'}
           </button>
         </div>
       </header>
@@ -690,10 +797,14 @@ export function App() {
         </div>
         <div className="metric-card">
           <span className="metric-label">Road Speed &amp; Accel</span>
-          <strong className="metric-value">{telemetry.speedKph.toFixed(1)} km/h</strong>
+          <strong className="metric-value">
+            {telemetry.speedKph < -0.5
+              ? `REV ${Math.abs(telemetry.speedKph).toFixed(1)} km/h`
+              : `${Math.max(0, telemetry.speedKph).toFixed(1)} km/h`}
+          </strong>
           <span className="metric-sub">
             {telemetry.netAccelMps2 >= 0 ? '+' : ''}
-            {telemetry.netAccelMps2.toFixed(2)} m/s² · Wheel {telemetry.wheelRps.toFixed(1)} RPS
+            {telemetry.netAccelMps2.toFixed(2)} m/s² · Grade {telemetry.liveRoadGradePct.toFixed(1)}%
           </span>
         </div>
         <div className="metric-card">
@@ -740,9 +851,7 @@ export function App() {
             {shouldFlashDownshift && (
               <span className="badge badge-flash-downshift">DOWNSHIFT!</span>
             )}
-            {isEngineBraking && (
-              <span className="badge badge-info">ENGINE BRAKING</span>
-            )}
+            {isEngineBraking && <span className="badge badge-info">ENGINE BRAKING</span>}
             {telemetry.starterInterlockBlocked && (
               <span className="badge badge-warn">PULL CLUTCH [SPACE] OR [N]</span>
             )}
@@ -760,38 +869,136 @@ export function App() {
         </div>
       </section>
 
-      <div className="mobile-tab-bar" role="tablist" aria-label="Mobile View Switcher">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mobileTab === 'lab'}
-          className={mobileTab === 'lab' ? 'active' : ''}
-          onClick={() => setMobileTab('lab')}
-        >
-          Engine &amp; Scope
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mobileTab === 'charts'}
-          className={mobileTab === 'charts' ? 'active' : ''}
-          onClick={() => setMobileTab('charts')}
-        >
-          Dyno &amp; Gears
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mobileTab === 'setup'}
-          className={mobileTab === 'setup' ? 'active' : ''}
-          onClick={() => setMobileTab('setup')}
-        >
-          Exhaust &amp; Setup
-        </button>
-      </div>
+      {/* ROAD TEST TRACK MODE STAGE */}
+      {viewMode === 'ROAD_TRACK' && (
+        <section className="panel road-track-panel tabular-nums" aria-label="Open Road and Hill-Climb Simulator">
+          <div className="panel-head-inline">
+            <div className="route-selector-group">
+              <h2>Open Road &amp; Hill-Climb Test Track</h2>
+              <div className="route-pills">
+                {ROAD_ROUTES.map((route) => (
+                  <button
+                    key={route.id}
+                    type="button"
+                    className={`route-pill ${routeId === route.id ? 'active' : ''}`}
+                    onClick={() => {
+                      ensureAudio();
+                      setRouteId(route.id);
+                      chassisRef.current = createInitialChassisState();
+                    }}
+                  >
+                    {route.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="track-toolbar">
+              <button
+                type="button"
+                className={`link-btn ${showXrayPip ? 'pip-active' : ''}`}
+                onClick={() => setShowXrayPip((v) => !v)}
+              >
+                {showXrayPip ? 'X-Ray PIP: ON' : 'X-Ray PIP: OFF'}
+              </button>
+              <button type="button" className="link-btn" onClick={resetRoadRun}>
+                Reset Run
+              </button>
+            </div>
+          </div>
+
+          <div className="road-stage-wrap">
+            <RoadSimulatorCanvas
+              preset={preset}
+              exhaust={exhaust}
+              routeId={routeId}
+              chassisRef={chassisRef}
+              exhaustFlameRef={exhaustFlameRef}
+              speedKph={telemetry.speedKph}
+              rpm={telemetry.rpm}
+              gearIndex={gearIndex}
+              roadGradePct={telemetry.liveRoadGradePct}
+              runState={telemetry.runState}
+              luggingIndexPct={telemetry.stress.luggingIndexPct}
+              isOverrunDecel={telemetry.isOverrunDecel}
+            />
+
+            {showXrayPip && (
+              <div className="xray-pip-dock" aria-label="X-Ray Engine Cutaway Picture-in-Picture">
+                <div className="xray-pip-header">
+                  <span>X-RAY ENGINE CUTAWAY</span>
+                  <button
+                    type="button"
+                    className="pip-close-btn"
+                    onClick={() => setShowXrayPip(false)}
+                    aria-label="Hide X-Ray PIP"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="xray-pip-body">
+                  <EngineCadCanvas
+                    preset={preset}
+                    crankAngleRef={crankAngleRef}
+                    rpm={telemetry.rpm}
+                    throttle={telemetry.throttle}
+                    runState={telemetry.runState}
+                    gearIndex={gearIndex}
+                    speedKph={Math.max(0, telemetry.speedKph)}
+                    stress={telemetry.stress}
+                    sprocketMod={sprocketMod}
+                    shiftCutActive={telemetry.shiftCutActive}
+                    slipperClutchActive={telemetry.slipperClutchActive}
+                    gttActive={telemetry.gttActive}
+                    starterInterlockBlocked={telemetry.starterInterlockBlocked}
+                    stallJoltActive={stallJoltActive}
+                    isOverrunDecel={telemetry.isOverrunDecel}
+                    engineBrakingTorqueNm={telemetry.engineBrakingTorqueNm}
+                    exhaustFlameRef={exhaustFlameRef}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {viewMode === 'LAB_BENCH' && (
+        <div className="mobile-tab-bar" role="tablist" aria-label="Mobile View Switcher">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === 'lab'}
+            className={mobileTab === 'lab' ? 'active' : ''}
+            onClick={() => setMobileTab('lab')}
+          >
+            Engine &amp; Scope
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === 'charts'}
+            className={mobileTab === 'charts' ? 'active' : ''}
+            onClick={() => setMobileTab('charts')}
+          >
+            Dyno &amp; Gears
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === 'setup'}
+            className={mobileTab === 'setup' ? 'active' : ''}
+            onClick={() => setMobileTab('setup')}
+          >
+            Exhaust &amp; Setup
+          </button>
+        </div>
+      )}
 
       {/* Exhaust & Acoustics Bench */}
-      <section className="panel exhaust-bench tabular-nums mob-section-setup" aria-label="Exhaust and Acoustics Bench">
+      <section
+        className={`panel exhaust-bench tabular-nums ${viewMode === 'LAB_BENCH' ? 'mob-section-setup' : ''}`}
+        aria-label="Exhaust and Acoustics Bench"
+      >
         <div className="panel-head-inline">
           <div>
             <h2>Exhaust &amp; Acoustics Bench (Web Audio Waveguide)</h2>
@@ -862,246 +1069,252 @@ export function App() {
         </div>
       </section>
 
-      <main className="main-grid">
-        <div className="visual-column">
-          <div className="panel mob-section-lab">
-            <div className="panel-head">
-              <h2>Cutaway Mechanism &amp; Sprocket Ratio CAD</h2>
-              <span className="panel-meta">
-                {preset.configuration} · {preset.boreMm}×{preset.strokeMm} mm
-              </span>
-            </div>
-            <EngineCadCanvas
-              preset={preset}
-              crankAngleRef={crankAngleRef}
-              rpm={telemetry.rpm}
-              throttle={telemetry.throttle}
-              runState={telemetry.runState}
-              gearIndex={gearIndex}
-              speedKph={telemetry.speedKph}
-              stress={telemetry.stress}
-              sprocketMod={sprocketMod}
-              shiftCutActive={telemetry.shiftCutActive}
-              slipperClutchActive={telemetry.slipperClutchActive}
-              gttActive={telemetry.gttActive}
-              starterInterlockBlocked={telemetry.starterInterlockBlocked}
-              stallJoltActive={stallJoltActive}
-              isOverrunDecel={telemetry.isOverrunDecel}
-              engineBrakingTorqueNm={telemetry.engineBrakingTorqueNm}
-              exhaustFlameRef={exhaustFlameRef}
-            />
-          </div>
-
-          <div className="panel mob-section-charts">
-            <DynoCurveChart
-              preset={preset}
-              rpmRef={rpmRef}
-              throttleRef={throttleRef}
-              gearIndex={gearIndex}
-              sprocketMod={sprocketMod}
-              isStalled={telemetry.runState !== 'RUNNING'}
-              exhaust={exhaust}
-            />
-          </div>
-
-          <div className="panel mob-section-charts">
-            <GearingSawtoothChart
-              preset={preset}
-              sprocketMod={sprocketMod}
-              gearIndex={gearIndex}
-              rpm={telemetry.rpm}
-              speedKph={telemetry.speedKph}
-            />
-          </div>
-
-          <div className="sub-visuals mob-section-lab">
-            <div className="panel">
+      {viewMode === 'LAB_BENCH' && (
+        <main className="main-grid">
+          <div className="visual-column">
+            <div className="panel mob-section-lab">
               <div className="panel-head">
-                <h3>Firing &amp; Crank Phase</h3>
-                <span className="panel-meta">{preset.firingOrder}</span>
+                <h2>Cutaway Mechanism &amp; Sprocket Ratio CAD</h2>
+                <span className="panel-meta">
+                  {preset.configuration} · {preset.boreMm}×{preset.strokeMm} mm
+                </span>
               </div>
-              <FiringPhaseWheel preset={preset} crankAngleRef={crankAngleRef} />
-            </div>
-            <div className="panel tabular-nums">
-              <div className="panel-head">
-                <h3>Cylinder &amp; Exhaust Oscilloscope</h3>
-                <div className="spl-readout-wrap">
-                  <span className={`spl-value ${isTrackOnlyLoud ? 'spl-crit' : ''}`}>
-                    {telemetry.soundPressureDba.toFixed(1)} dBA
-                  </span>
-                  {isTrackOnlyLoud && (
-                    <span className="badge badge-flash-downshift">TRACK ONLY — 105+ dBA</span>
-                  )}
-                </div>
-              </div>
-              <div className="spl-meter-track" title="Live Acoustic Sound Pressure Level (dBA)">
-                <div
-                  className={`spl-meter-fill ${
-                    telemetry.soundPressureDba >= 105
-                      ? 'led-crit'
-                      : telemetry.soundPressureDba >= 94
-                        ? 'led-amber'
-                        : 'led-mono'
-                  }`}
-                  style={{ width: `${dbaBarPct}%` }}
-                />
-              </div>
-              <OscilloscopeCanvas
+              <EngineCadCanvas
                 preset={preset}
                 crankAngleRef={crankAngleRef}
                 rpm={telemetry.rpm}
                 throttle={telemetry.throttle}
+                runState={telemetry.runState}
+                gearIndex={gearIndex}
+                speedKph={Math.max(0, telemetry.speedKph)}
+                stress={telemetry.stress}
+                sprocketMod={sprocketMod}
+                shiftCutActive={telemetry.shiftCutActive}
+                slipperClutchActive={telemetry.slipperClutchActive}
+                gttActive={telemetry.gttActive}
+                starterInterlockBlocked={telemetry.starterInterlockBlocked}
+                stallJoltActive={stallJoltActive}
+                isOverrunDecel={telemetry.isOverrunDecel}
+                engineBrakingTorqueNm={telemetry.engineBrakingTorqueNm}
+                exhaustFlameRef={exhaustFlameRef}
               />
             </div>
-          </div>
-        </div>
 
-        <aside className="controls-column mob-section-setup">
-          <div className="panel tabular-nums">
-            <div className="panel-head-inline">
-              <h2>3-Axis Stress Telemetry HUD</h2>
-              {shouldFlashDownshift && (
-                <span className="badge badge-flash-downshift">DOWNSHIFT!</span>
-              )}
+            <div className="panel mob-section-charts">
+              <DynoCurveChart
+                preset={preset}
+                rpmRef={rpmRef}
+                throttleRef={throttleRef}
+                gearIndex={gearIndex}
+                sprocketMod={sprocketMod}
+                isStalled={telemetry.runState !== 'RUNNING'}
+                exhaust={exhaust}
+              />
             </div>
-            <p className="stress-note">{telemetry.stress.summaryNote}</p>
 
-            <div className="stress-axis">
-              <div className="axis-header">
-                <span>PISTON SHEAR (m/s)</span>
-                <strong>{telemetry.stress.pistonSpeedMps.toFixed(1)} / 24.0 m/s</strong>
+            <div className="panel mob-section-charts">
+              <GearingSawtoothChart
+                preset={preset}
+                sprocketMod={sprocketMod}
+                gearIndex={gearIndex}
+                rpm={telemetry.rpm}
+                speedKph={Math.max(0, telemetry.speedKph)}
+              />
+            </div>
+
+            <div className="sub-visuals mob-section-lab">
+              <div className="panel">
+                <div className="panel-head">
+                  <h3>Firing &amp; Crank Phase</h3>
+                  <span className="panel-meta">{preset.firingOrder}</span>
+                </div>
+                <FiringPhaseWheel preset={preset} crankAngleRef={crankAngleRef} />
               </div>
-              <div className="led-track">
-                <div
-                  className={`led-fill ${
-                    telemetry.stress.pistonSpeedMps >= 18
-                      ? 'led-crit'
-                      : telemetry.stress.pistonSpeedMps >= 14
-                        ? 'led-amber'
-                        : 'led-mono'
-                  }`}
-                  style={{ width: `${pistonShearGaugePct}%` }}
+              <div className="panel tabular-nums">
+                <div className="panel-head">
+                  <h3>Cylinder &amp; Exhaust Oscilloscope</h3>
+                  <div className="spl-readout-wrap">
+                    <span className={`spl-value ${isTrackOnlyLoud ? 'spl-crit' : ''}`}>
+                      {telemetry.soundPressureDba.toFixed(1)} dBA
+                    </span>
+                    {isTrackOnlyLoud && (
+                      <span className="badge badge-flash-downshift">TRACK ONLY — 105+ dBA</span>
+                    )}
+                  </div>
+                </div>
+                <div className="spl-meter-track" title="Live Acoustic Sound Pressure Level (dBA)">
+                  <div
+                    className={`spl-meter-fill ${
+                      telemetry.soundPressureDba >= 105
+                        ? 'led-crit'
+                        : telemetry.soundPressureDba >= 94
+                          ? 'led-amber'
+                          : 'led-mono'
+                    }`}
+                    style={{ width: `${dbaBarPct}%` }}
+                  />
+                </div>
+                <OscilloscopeCanvas
+                  preset={preset}
+                  crankAngleRef={crankAngleRef}
+                  rpm={telemetry.rpm}
+                  throttle={telemetry.throttle}
                 />
               </div>
             </div>
+          </div>
 
-            <div className="stress-axis">
-              <div className="axis-header">
-                <span>ROD INERTIA (G)</span>
-                <strong>{Math.round(telemetry.stress.peakPistonGs).toLocaleString()} G</strong>
+          <aside className="controls-column mob-section-setup">
+            <div className="panel tabular-nums">
+              <div className="panel-head-inline">
+                <h2>3-Axis Stress Telemetry HUD</h2>
+                {shouldFlashDownshift && (
+                  <span className="badge badge-flash-downshift">DOWNSHIFT!</span>
+                )}
               </div>
-              <div className="led-track">
-                <div
-                  className={`led-fill ${
-                    telemetry.stress.rodTensileStressPct >= 75
-                      ? 'led-crit'
-                      : telemetry.stress.rodTensileStressPct >= 45
-                        ? 'led-amber'
-                        : 'led-mono'
-                  }`}
-                  style={{ width: `${rodInertiaGaugePct}%` }}
+              <p className="stress-note">{telemetry.stress.summaryNote}</p>
+
+              <div className="stress-axis">
+                <div className="axis-header">
+                  <span>PISTON SHEAR (m/s)</span>
+                  <strong>{telemetry.stress.pistonSpeedMps.toFixed(1)} / 24.0 m/s</strong>
+                </div>
+                <div className="led-track">
+                  <div
+                    className={`led-fill ${
+                      telemetry.stress.pistonSpeedMps >= 18
+                        ? 'led-crit'
+                        : telemetry.stress.pistonSpeedMps >= 14
+                          ? 'led-amber'
+                          : 'led-mono'
+                    }`}
+                    style={{ width: `${pistonShearGaugePct}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="stress-axis">
+                <div className="axis-header">
+                  <span>ROD INERTIA (G)</span>
+                  <strong>{Math.round(telemetry.stress.peakPistonGs).toLocaleString()} G</strong>
+                </div>
+                <div className="led-track">
+                  <div
+                    className={`led-fill ${
+                      telemetry.stress.rodTensileStressPct >= 75
+                        ? 'led-crit'
+                        : telemetry.stress.rodTensileStressPct >= 45
+                          ? 'led-amber'
+                          : 'led-mono'
+                    }`}
+                    style={{ width: `${rodInertiaGaugePct}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="stress-axis">
+                <div className="axis-header">
+                  <span>CRANK LUGGING (%)</span>
+                  <strong>{Math.round(luggingPct)}%</strong>
+                </div>
+                <div className="led-track">
+                  <div
+                    className={`led-fill ${
+                      luggingPct >= 60 ? 'led-crit' : luggingPct > 35 ? 'led-amber' : 'led-mono'
+                    }`}
+                    style={{ width: `${Math.min(100, luggingPct)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="panel tabular-nums">
+              <h2>Road Grade &amp; Live Sprocket Mod</h2>
+              <div className="slider-group">
+                <label htmlFor="incline-slider">
+                  <span>Hill Grade</span>
+                  <strong>{inclinePct.toFixed(1)}%</strong>
+                </label>
+                <input
+                  id="incline-slider"
+                  type="range"
+                  min={0}
+                  max={12}
+                  step={0.5}
+                  value={inclinePct}
+                  onChange={(e) => setInclinePct(Number(e.target.value))}
+                />
+              </div>
+
+              <div className="panel-head-inline">
+                <h3>Sprocket Teeth</h3>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => setSprocketMod({ frontDelta: 0, rearDelta: 0 })}
+                >
+                  Reset Stock
+                </button>
+              </div>
+
+              <div className="slider-group">
+                <label htmlFor="front-sprocket-slider">
+                  <span>
+                    Front Sprocket (
+                    {sprocketMod.frontDelta >= 0
+                      ? `+${sprocketMod.frontDelta}`
+                      : sprocketMod.frontDelta}
+                    T)
+                  </span>
+                  <strong>{frontTeeth}T</strong>
+                </label>
+                <input
+                  id="front-sprocket-slider"
+                  type="range"
+                  min={-2}
+                  max={2}
+                  step={1}
+                  value={sprocketMod.frontDelta}
+                  onChange={(e) =>
+                    setSprocketMod((prev) => ({ ...prev, frontDelta: Number(e.target.value) }))
+                  }
+                />
+              </div>
+
+              <div className="slider-group">
+                <label htmlFor="rear-sprocket-slider">
+                  <span>
+                    Rear Sprocket (
+                    {sprocketMod.rearDelta >= 0
+                      ? `+${sprocketMod.rearDelta}`
+                      : sprocketMod.rearDelta}
+                    T)
+                  </span>
+                  <strong>{rearTeeth}T</strong>
+                </label>
+                <input
+                  id="rear-sprocket-slider"
+                  type="range"
+                  min={-5}
+                  max={5}
+                  step={1}
+                  value={sprocketMod.rearDelta}
+                  onChange={(e) =>
+                    setSprocketMod((prev) => ({ ...prev, rearDelta: Number(e.target.value) }))
+                  }
                 />
               </div>
             </div>
-
-            <div className="stress-axis">
-              <div className="axis-header">
-                <span>CRANK LUGGING (%)</span>
-                <strong>{Math.round(luggingPct)}%</strong>
-              </div>
-              <div className="led-track">
-                <div
-                  className={`led-fill ${
-                    luggingPct >= 60 ? 'led-crit' : luggingPct > 35 ? 'led-amber' : 'led-mono'
-                  }`}
-                  style={{ width: `${Math.min(100, luggingPct)}%` }}
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="panel tabular-nums">
-            <h2>Road Grade &amp; Live Sprocket Mod</h2>
-            <div className="slider-group">
-              <label htmlFor="incline-slider">
-                <span>Hill Grade</span>
-                <strong>{inclinePct.toFixed(1)}%</strong>
-              </label>
-              <input
-                id="incline-slider"
-                type="range"
-                min={0}
-                max={12}
-                step={0.5}
-                value={inclinePct}
-                onChange={(e) => setInclinePct(Number(e.target.value))}
-              />
-            </div>
-
-            <div className="panel-head-inline">
-              <h3>Sprocket Teeth</h3>
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => setSprocketMod({ frontDelta: 0, rearDelta: 0 })}
-              >
-                Reset Stock
-              </button>
-            </div>
-
-            <div className="slider-group">
-              <label htmlFor="front-sprocket-slider">
-                <span>
-                  Front Sprocket (
-                  {sprocketMod.frontDelta >= 0 ? `+${sprocketMod.frontDelta}` : sprocketMod.frontDelta}
-                  T)
-                </span>
-                <strong>{frontTeeth}T</strong>
-              </label>
-              <input
-                id="front-sprocket-slider"
-                type="range"
-                min={-2}
-                max={2}
-                step={1}
-                value={sprocketMod.frontDelta}
-                onChange={(e) =>
-                  setSprocketMod((prev) => ({ ...prev, frontDelta: Number(e.target.value) }))
-                }
-              />
-            </div>
-
-            <div className="slider-group">
-              <label htmlFor="rear-sprocket-slider">
-                <span>
-                  Rear Sprocket (
-                  {sprocketMod.rearDelta >= 0 ? `+${sprocketMod.rearDelta}` : sprocketMod.rearDelta}
-                  T)
-                </span>
-                <strong>{rearTeeth}T</strong>
-              </label>
-              <input
-                id="rear-sprocket-slider"
-                type="range"
-                min={-5}
-                max={5}
-                step={1}
-                value={sprocketMod.rearDelta}
-                onChange={(e) =>
-                  setSprocketMod((prev) => ({ ...prev, rearDelta: Number(e.target.value) }))
-                }
-              />
-            </div>
-          </div>
-        </aside>
-      </main>
+          </aside>
+        </main>
+      )}
 
       <RidingTutorialOverlay
         isOpen={showTutorial}
         onClose={closeTutorial}
         gearIndex={gearIndex}
         rpm={telemetry.rpm}
-        speedKph={telemetry.speedKph}
+        speedKph={Math.max(0, telemetry.speedKph)}
         lockedThrottle={rider.lockedThrottleUi}
         runState={telemetry.runState}
         idleRpm={preset.idleRpm}
@@ -1154,10 +1367,7 @@ export function App() {
               <strong>{clutchEngagedPct}%</strong>
             </div>
             <div className="bite-track">
-              <div
-                className="bite-fill"
-                style={{ width: `${clutchEngagedPct}%` }}
-              />
+              <div className="bite-fill" style={{ width: `${clutchEngagedPct}%` }} />
             </div>
           </div>
         </div>

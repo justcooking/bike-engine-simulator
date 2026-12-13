@@ -1,12 +1,12 @@
-import type { EnginePreset } from '../data/engines';
+import { EnginePreset } from '../data/engines';
 import {
   computeSoundPressureDba,
   EXHAUST_PROFILES,
-  type ExhaustProfile,
+  ExhaustProfile,
   resolveExhaustAcoustics,
 } from '../data/exhausts';
 import { computeEngineBrakeTorqueNm, computeLiveTorqueNm } from './dyno';
-import type { RiderInputState } from '../hooks/useRiderControls';
+import { RiderInputState } from '../hooks/useRiderControls';
 
 export type DrivetrainMode = 'FREE_REV' | 'ROAD_DYNO';
 
@@ -20,11 +20,12 @@ export interface SprocketMod {
 export interface DrivetrainControls {
   mode: DrivetrainMode;
   gearIndex: number; // 0 = Neutral (N), 1..gears.length = 1st..Nth gear
-  inclinePct: number; // 0..12
+  inclinePct: number; // 0..15
   sprocketMod: SprocketMod;
   autoClutch: boolean;
   exhaust?: ExhaustProfile;
   dbKillerInstalled?: boolean;
+  allowHillRollback?: boolean;
 }
 
 export interface DrivetrainStepInput {
@@ -151,7 +152,7 @@ export function computeCoupledRpm(
   gearIndex: number,
   sprocketMod: SprocketMod,
 ): { wheelRps: number; overallRatio: number; coupledRpm: number } {
-  const safeSpeed = Math.max(0, speedMps);
+  const safeSpeed = Math.abs(speedMps);
   const wheelRps = safeSpeed / Math.max(0.5, preset.chassis.tireCircumferenceM);
   const overallRatio = getOverallRatio(preset, gearIndex, sprocketMod);
   const coupledRpm = wheelRps * overallRatio * 60;
@@ -296,10 +297,10 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     throttle = Math.max(0, throttle - dt * (1.8 + throttle * 2.4));
   }
 
-  const speedMpsBefore = Math.max(0, input.currentSpeedMps);
+  const speedMpsBefore = input.currentSpeedMps;
   const { wheelRps, coupledRpm } = computeCoupledRpm(
     preset,
-    speedMpsBefore,
+    Math.max(0, speedMpsBefore),
     controls.gearIndex,
     controls.sprocketMod,
   );
@@ -410,24 +411,47 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     effectiveThrottle = 0;
   }
 
-  // 4. Road resistance & braking forces
-  const inclineRad = Math.atan(clamp(controls.inclinePct, 0, 12) / 100);
+  // 4. Road resistance, grade & braking forces
+  const clampedInclinePct = clamp(controls.inclinePct, 0, 16);
+  const inclineRad = Math.atan(clampedInclinePct / 100);
+  const absSpeed = Math.abs(speedMpsBefore);
+  const rollingDir = speedMpsBefore >= 0 ? 1 : -1;
   const rollingForceN =
-    controls.mode === 'ROAD_DYNO' && speedMpsBefore > 0.05
-      ? crr * massKg * GRAVITY * Math.cos(inclineRad)
+    controls.mode === 'ROAD_DYNO' && absSpeed > 0.05
+      ? crr * massKg * GRAVITY * Math.cos(inclineRad) * rollingDir
       : 0;
   const aeroDragForceN =
     controls.mode === 'ROAD_DYNO'
-      ? 0.5 * AIR_DENSITY * dragAreaM2 * speedMpsBefore * speedMpsBefore
+      ? 0.5 * AIR_DENSITY * dragAreaM2 * speedMpsBefore * absSpeed
       : 0;
   const gradeForceN =
     controls.mode === 'ROAD_DYNO' ? massKg * GRAVITY * Math.sin(inclineRad) : 0;
   const resistForceN = rollingForceN + aeroDragForceN + gradeForceN;
 
-  const brakeForceN =
+  const brakeMagN =
     controls.mode === 'ROAD_DYNO' && riderInput.brakeHeld
       ? Math.max(1650, massKg * 4.8)
       : 0;
+
+  const allowRollback = Boolean(controls.allowHillRollback) && clampedInclinePct > 0.5;
+
+  const integrateRoadSpeed = (driveN: number): { nextSpeed: number; accel: number } => {
+    if (riderInput.brakeHeld && Math.abs(speedMpsBefore) < 0.25 && driveN < brakeMagN) {
+      return { nextSpeed: 0, accel: 0 };
+    }
+    const signedBrakeN =
+      speedMpsBefore > 0.02 ? brakeMagN : speedMpsBefore < -0.02 ? -brakeMagN : 0;
+    const rawAccel = (driveN - resistForceN - signedBrakeN) / massKg;
+    if (!allowRollback && speedMpsBefore <= 0.01 && rawAccel < 0) {
+      return { nextSpeed: 0, accel: 0 };
+    }
+    const candidate = speedMpsBefore + rawAccel * dt;
+    if (!allowRollback) {
+      return { nextSpeed: Math.max(0, candidate), accel: rawAccel };
+    }
+    // Clamp hill rollback speed to a realistic -7.5 m/s (-27 km/h)
+    return { nextSpeed: clamp(candidate, -7.5, 95), accel: rawAccel };
+  };
 
   // 5. Coupled rotational & linear kinematics + physically scaled engine braking
   let engineTorqueNm = 0;
@@ -458,7 +482,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     const flareBoost = flareTimerSec > 0 ? 1.35 : 1.0;
     engineTorqueNm = rawTorque * flareBoost;
 
-    // Explicit closed-throttle engine braking torque magnitude when throttle < 0.08 & rpm > idleRpm
     if (effectiveThrottle < 0.08 && workingRpm > preset.idleRpm) {
       const closedBlend = clamp((0.08 - effectiveThrottle) / 0.08, 0, 1);
       engineBrakingTorqueNm =
@@ -483,10 +506,10 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       nextRpm = clamp(workingRpm + stepRpm, preset.idleRpm * 0.72, preset.maxRpm);
     } else if (isCoupledDrive) {
       const slipRpmDiff = workingRpm - coupledRpm;
-      const isLocked = clutchEngagement > 0.88 && Math.abs(slipRpmDiff) < 110;
+      const isLocked =
+        speedMpsBefore >= 0 && clutchEngagement > 0.88 && Math.abs(slipRpmDiff) < 110;
 
       if (isLocked) {
-        // When engine braking is active (throttle < 0.08 & rpm > idleRpm), apply -engineBrakingTorqueNm * overallRatio
         const effectiveDriveTorqueNm =
           engineBrakingTorqueNm > 0 && engineTorqueNm < 0
             ? -engineBrakingTorqueNm
@@ -495,18 +518,13 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
           (effectiveDriveTorqueNm * overallRatio * DRIVETRAIN_EFFICIENCY) / tireRadiusM;
         driveForceN = clamp(rawDriveForceN, -maxTireTractionN, maxTireTractionN);
 
-        const rawAccel = (driveForceN - resistForceN - brakeForceN) / massKg;
-        if (speedMpsBefore <= 0.01 && rawAccel < 0) {
-          netAccelMps2 = 0;
-          nextSpeedMps = 0;
-        } else {
-          netAccelMps2 = rawAccel;
-          nextSpeedMps = Math.max(0, speedMpsBefore + netAccelMps2 * dt);
-        }
+        const integrated = integrateRoadSpeed(driveForceN);
+        netAccelMps2 = integrated.accel;
+        nextSpeedMps = integrated.nextSpeed;
 
         const updatedCoupled = computeCoupledRpm(
           preset,
-          nextSpeedMps,
+          Math.max(0, nextSpeedMps),
           controls.gearIndex,
           controls.sprocketMod,
         ).coupledRpm;
@@ -536,18 +554,13 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
           (clutchTorqueNm * overallRatio * DRIVETRAIN_EFFICIENCY) / tireRadiusM;
         driveForceN = clamp(rawDriveForceN, -maxTireTractionN, maxTireTractionN);
 
-        const rawAccel = (driveForceN - resistForceN - brakeForceN) / massKg;
-        if (speedMpsBefore <= 0.01 && rawAccel < 0) {
-          netAccelMps2 = 0;
-          nextSpeedMps = 0;
-        } else {
-          netAccelMps2 = rawAccel;
-          nextSpeedMps = Math.max(0, speedMpsBefore + netAccelMps2 * dt);
-        }
+        const integrated = integrateRoadSpeed(driveForceN);
+        netAccelMps2 = integrated.accel;
+        nextSpeedMps = integrated.nextSpeed;
 
         const updatedCoupled = computeCoupledRpm(
           preset,
-          nextSpeedMps,
+          Math.max(0, nextSpeedMps),
           controls.gearIndex,
           controls.sprocketMod,
         ).coupledRpm;
@@ -570,23 +583,17 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       const stallCutoff =
         gttActive && !riderInput.brakeHeld ? GTT_HARD_BRAKE_STALL_RPM : STALL_RPM_THRESHOLD;
 
-      if (clutchEngagement > 0.65 && nextRpm < stallCutoff) {
+      if (clutchEngagement > 0.65 && (nextRpm < stallCutoff || nextSpeedMps < -0.3)) {
         runState = 'STALLED';
         stallEventOccurred = true;
         kickbackAngleDeg = -13.5;
         nextRpm = 0;
-        nextSpeedMps = Math.max(0, nextSpeedMps - 4.2 * dt);
       }
     } else {
       driveForceN = 0;
-      const coastAccel = (-resistForceN - brakeForceN) / massKg;
-      if (speedMpsBefore <= 0.01 && coastAccel < 0) {
-        netAccelMps2 = 0;
-        nextSpeedMps = 0;
-      } else {
-        netAccelMps2 = coastAccel;
-        nextSpeedMps = Math.max(0, speedMpsBefore + netAccelMps2 * dt);
-      }
+      const integrated = integrateRoadSpeed(0);
+      netAccelMps2 = integrated.accel;
+      nextSpeedMps = integrated.nextSpeed;
 
       const targetFreeRpm =
         flareTimerSec > 0
@@ -602,28 +609,19 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     }
   } else if (runState === 'CRANKING') {
     driveForceN = 0;
-    const coastAccel = (-resistForceN - brakeForceN) / massKg;
-    nextSpeedMps = Math.max(0, speedMpsBefore + coastAccel * dt);
-    if (nextSpeedMps <= 0.01 && coastAccel < 0) {
-      netAccelMps2 = 0;
-      nextSpeedMps = 0;
-    } else {
-      netAccelMps2 = coastAccel;
-    }
+    const integrated = integrateRoadSpeed(0);
+    netAccelMps2 = integrated.accel;
+    nextSpeedMps = integrated.nextSpeed;
 
     const pulseWave = Math.sin(crankTimerSec * Math.PI * 2 * 3.5);
     const crankRpm = STARTER_CRANK_TARGET_RPM + pulseWave * 30;
     nextRpm = workingRpm + (crankRpm - workingRpm) * clamp(dt * 12, 0, 1);
   } else {
+    // OFF or STALLED: on an incline without Brake [S], gravity rolls the bike backward!
     driveForceN = 0;
-    const coastAccel = (-resistForceN - brakeForceN) / massKg;
-    if (speedMpsBefore <= 0.01 && coastAccel < 0) {
-      netAccelMps2 = 0;
-      nextSpeedMps = 0;
-    } else {
-      netAccelMps2 = coastAccel;
-      nextSpeedMps = Math.max(0, speedMpsBefore + netAccelMps2 * dt);
-    }
+    const integrated = integrateRoadSpeed(0);
+    netAccelMps2 = integrated.accel;
+    nextSpeedMps = integrated.nextSpeed;
 
     const spinDownRate = (2600 / Math.max(0.08, flywheelInertia)) * dt;
     nextRpm = Math.max(0, workingRpm - spinDownRate);
@@ -671,7 +669,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     soundPressureDba,
     driveForceN,
     resistForceN,
-    brakeForceN,
+    brakeForceN: brakeMagN,
     netAccelMps2,
     finalDriveRatio,
     activeGearRatio,

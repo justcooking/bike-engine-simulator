@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
-import { EnginePreset } from '../data/engines';
-import { MechanicalStressReport } from '../physics/stress';
-import { EngineRunState, SprocketMod } from '../physics/drivetrain';
+import type { EnginePreset } from '../data/engines';
+import type { MechanicalStressReport } from '../physics/stress';
+import type { EngineRunState, SprocketMod } from '../physics/drivetrain';
 
 export interface ExhaustFlameState {
   intensity: number;

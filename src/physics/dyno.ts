@@ -1,5 +1,5 @@
-import { EnginePreset } from '../data/engines';
-import { computeExhaustTorqueMultiplier, ExhaustProfile } from '../data/exhausts';
+import type { EnginePreset } from '../data/engines';
+import { computeExhaustTorqueMultiplier, type ExhaustProfile } from '../data/exhausts';
 
 export interface DynoAnchorPoint {
   rpm: number;

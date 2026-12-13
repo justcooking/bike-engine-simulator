@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { EngineRunState } from '../physics/drivetrain';
+import type { EngineRunState } from '../physics/drivetrain';
 
 export interface RidingTutorialOverlayProps {
   isOpen: boolean;

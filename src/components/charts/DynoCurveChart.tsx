@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ENGINE_PRESETS, EnginePreset } from '../../data/engines';
-import { ExhaustProfile } from '../../data/exhausts';
+import { ENGINE_PRESETS, type EnginePreset } from '../../data/engines';
+import type { ExhaustProfile } from '../../data/exhausts';
 import {
   computeDynoPeaks,
   computeLiveTorqueNm,
@@ -8,7 +8,7 @@ import {
   sampleDynoCurve,
   torqueToPowerPs,
 } from '../../physics/dyno';
-import { getOverallRatio, SprocketMod } from '../../physics/drivetrain';
+import { getOverallRatio, type SprocketMod } from '../../physics/drivetrain';
 
 export type DynoViewMode = 'DUAL_AXIS' | 'UNIFIED_7023' | 'WHEEL_TORQUE';
 

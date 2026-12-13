@@ -1,7 +1,7 @@
-import { EngineRunState } from '../physics/drivetrain';
+import type { EngineRunState } from '../physics/drivetrain';
 import {
   EXHAUST_PROFILES,
-  ExhaustProfile,
+  type ExhaustProfile,
   resolveExhaustAcoustics,
 } from '../data/exhausts';
 
@@ -58,7 +58,6 @@ export class EngineAudioController {
   private exhaustBus: GainNode | null = null;
   private cleanDriveGain: GainNode | null = null;
   private satDriveGain: GainNode | null = null;
-  private waveShaper: WaveShaperNode | null = null;
   private subBassFilter: BiquadFilterNode | null = null;
   private metallicRingFilter: BiquadFilterNode | null = null;
   private mufflerLowPass: BiquadFilterNode | null = null;
@@ -234,7 +233,6 @@ export class EngineAudioController {
     this.exhaustBus = exhaustBus;
     this.cleanDriveGain = cleanDriveGain;
     this.satDriveGain = satDriveGain;
-    this.waveShaper = waveShaper;
     this.subBassFilter = subBassFilter;
     this.metallicRingFilter = metallicRingFilter;
     this.mufflerLowPass = mufflerLowPass;
@@ -358,7 +356,6 @@ export class EngineAudioController {
     this.exhaustBus = null;
     this.cleanDriveGain = null;
     this.satDriveGain = null;
-    this.waveShaper = null;
     this.subBassFilter = null;
     this.metallicRingFilter = null;
     this.mufflerLowPass = null;

@@ -1,12 +1,12 @@
-import { EnginePreset } from '../data/engines';
+import type { EnginePreset } from '../data/engines';
 import {
   computeSoundPressureDba,
   EXHAUST_PROFILES,
-  ExhaustProfile,
+  type ExhaustProfile,
   resolveExhaustAcoustics,
 } from '../data/exhausts';
 import { computeEngineBrakeTorqueNm, computeLiveTorqueNm } from './dyno';
-import { RiderInputState } from '../hooks/useRiderControls';
+import type { RiderInputState } from '../hooks/useRiderControls';
 
 export type DrivetrainMode = 'FREE_REV' | 'ROAD_DYNO';
 

@@ -39,6 +39,11 @@ import './App.css';
 
 const TUTORIAL_STORAGE_KEY = 'bikeSimTutorialSeen_v1';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 type WorkspaceViewMode = 'LAB_BENCH' | 'ROAD_TRACK';
 
 const CAMERA_ORDER: readonly RoadCameraMode[] = ['pov', 'side', 'chase'];
@@ -223,6 +228,46 @@ export function App() {
   const [muted, setMuted] = useState<boolean>(false);
   const [stallJoltActive, setStallJoltActive] = useState<boolean>(false);
   const [mobileTab, setMobileTab] = useState<'lab' | 'charts' | 'setup'>('lab');
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalled, setIsInstalled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true
+    );
+  });
+  const [iosInstallHint, setIosInstallHint] = useState<boolean>(false);
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setIsInstalled(true);
+      setInstallPrompt(null);
+      setIosInstallHint(false);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, []);
+
+  const handleInstallApp = useCallback(async () => {
+    if (installPrompt) {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        setIsInstalled(true);
+      }
+      setInstallPrompt(null);
+      return;
+    }
+    setIosInstallHint((prev) => !prev);
+  }, [installPrompt]);
   const [showTutorial, setShowTutorial] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(TUTORIAL_STORAGE_KEY) !== '1';
@@ -880,11 +925,36 @@ export function App() {
           >
             {showTutorial ? 'Hide Guide' : '? Guide'}
           </button>
+          {!isInstalled && (
+            <button
+              type="button"
+              className="install-btn"
+              onClick={handleInstallApp}
+              title={
+                installPrompt
+                  ? 'Install Stroke & Firing as a standalone app'
+                  : 'Install as App (or use Browser Menu → Install / Add to Home Screen)'
+              }
+            >
+              Install App
+            </button>
+          )}
           <button type="button" className="audio-btn" onClick={toggleMute}>
             {muted ? 'Unmute' : 'Mute'}
           </button>
         </div>
       </header>
+      {iosInstallHint && !isInstalled && (
+        <div className="install-hint-banner" role="status">
+          <span>
+            To install: tap your browser&apos;s <strong>Share</strong> or <strong>Menu (⋮)</strong> button and choose{' '}
+            <strong>Add to Home Screen</strong> / <strong>Install App</strong>.
+          </span>
+          <button type="button" className="link-btn" onClick={() => setIosInstallHint(false)}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <section className="preset-bar">
         {ENGINE_PRESETS.map((item) => (

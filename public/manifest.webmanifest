@@ -1,0 +1,30 @@
+{
+  "name": "Stroke & Firing — Motorcycle Engine Lab",
+  "short_name": "Stroke & Firing",
+  "description": "First-principles motorcycle engine simulator, 3D road dyno, and procedural exhaust synthesizer.",
+  "start_url": "/bike-engine-simulator/",
+  "scope": "/bike-engine-simulator/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#090b0f",
+  "theme_color": "#090b0f",
+  "icons": [
+    {
+      "src": "/bike-engine-simulator/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/bike-engine-simulator/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/bike-engine-simulator/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

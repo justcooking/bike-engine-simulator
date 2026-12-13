@@ -1,9 +1,6 @@
 import type { EngineRunState } from '../physics/drivetrain';
-import {
-  EXHAUST_PROFILES,
-  type ExhaustProfile,
-  resolveExhaustAcoustics,
-} from '../data/exhausts';
+import { EXHAUST_PROFILES, resolveExhaustAcoustics } from '../data/exhausts';
+import type { ExhaustProfile } from '../data/exhausts';
 
 export interface ExhaustPopEvent {
   intensity: number;
@@ -43,7 +40,6 @@ export class EngineAudioController {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
 
-  // Source oscillators & gains
   private firingOsc: OscillatorNode | null = null;
   private firingGain: GainNode | null = null;
   private harmonicOsc: OscillatorNode | null = null;
@@ -55,9 +51,11 @@ export class EngineAudioController {
   private noiseFilter: BiquadFilterNode | null = null;
   private noiseGain: GainNode | null = null;
 
-  // Aerodynamic wind-rush noise (v_mps^2 scaled)
+  // Aerodynamic wind-rush + subtle tire road hum
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
+  private tireHumOsc: OscillatorNode | null = null;
+  private tireHumGain: GainNode | null = null;
 
   // Acoustic exhaust waveguide & material formant chain
   private exhaustBus: GainNode | null = null;
@@ -95,7 +93,6 @@ export class EngineAudioController {
     masterGain.gain.value = this.muted ? 0 : 0.36;
     masterGain.connect(ctx.destination);
 
-    // 1. Exhaust Bus -> Clean / Saturated WaveShaper blend
     const exhaustBus = ctx.createGain();
     exhaustBus.gain.value = 1.0;
 
@@ -109,7 +106,6 @@ export class EngineAudioController {
     waveShaper.curve = createTanhCurve(0.85);
     waveShaper.oversample = '2x';
 
-    // 2. Material Formant Filters
     const subBassFilter = ctx.createBiquadFilter();
     subBassFilter.type = 'peaking';
     subBassFilter.frequency.value = 150;
@@ -127,7 +123,6 @@ export class EngineAudioController {
     mufflerLowPass.frequency.value = 680;
     mufflerLowPass.Q.value = 1.1;
 
-    // 3. Quarter-Wave Pipe Delay Resonator
     const pipeDelay = ctx.createDelay(0.08);
     pipeDelay.delayTime.value = (4 * 0.95) / 520;
 
@@ -159,7 +154,6 @@ export class EngineAudioController {
     pipeDamping.connect(pipeWetGain);
     pipeWetGain.connect(masterGain);
 
-    // 4. Engine firing & harmonic oscillators
     const firingOsc = ctx.createOscillator();
     firingOsc.type = 'sawtooth';
     firingOsc.frequency.value = 55;
@@ -203,7 +197,7 @@ export class EngineAudioController {
     const noiseGain = ctx.createGain();
     noiseGain.gain.value = 0.001;
 
-    // 5. Aerodynamic wind-rush bandpass noise branch
+    // Aerodynamic wind-rush bandpass noise
     const windSource = ctx.createBufferSource();
     windSource.buffer = noiseBuffer;
     windSource.loop = true;
@@ -215,6 +209,16 @@ export class EngineAudioController {
 
     const windGain = ctx.createGain();
     windGain.gain.value = 0.0005;
+
+    // Subtle tire road hum (85..210 Hz triangle)
+    const tireHumOsc = ctx.createOscillator();
+    tireHumOsc.type = 'triangle';
+    tireHumOsc.frequency.value = 85;
+    const tireHumFilter = ctx.createBiquadFilter();
+    tireHumFilter.type = 'lowpass';
+    tireHumFilter.frequency.value = 220;
+    const tireHumGain = ctx.createGain();
+    tireHumGain.gain.value = 0.0005;
 
     firingOsc.connect(firingGain);
     firingGain.connect(exhaustBus);
@@ -230,6 +234,10 @@ export class EngineAudioController {
     windFilter.connect(windGain);
     windGain.connect(masterGain);
 
+    tireHumOsc.connect(tireHumFilter);
+    tireHumFilter.connect(tireHumGain);
+    tireHumGain.connect(masterGain);
+
     starterOsc.connect(starterGain);
     starterGain.connect(masterGain);
 
@@ -242,6 +250,7 @@ export class EngineAudioController {
     knockOsc.start();
     noiseSource.start();
     windSource.start();
+    tireHumOsc.start();
 
     if (ctx.state === 'suspended') {
       void ctx.resume();
@@ -272,6 +281,8 @@ export class EngineAudioController {
     this.noiseGain = noiseGain;
     this.windFilter = windFilter;
     this.windGain = windGain;
+    this.tireHumOsc = tireHumOsc;
+    this.tireHumGain = tireHumGain;
     this.isRunning = true;
   }
 
@@ -366,6 +377,7 @@ export class EngineAudioController {
       this.harmonicOsc?.stop();
       this.starterOsc?.stop();
       this.knockOsc?.stop();
+      this.tireHumOsc?.stop();
       void this.ctx?.close();
     } catch {
       // Ignore already-stopped nodes
@@ -394,6 +406,8 @@ export class EngineAudioController {
     this.noiseGain = null;
     this.windFilter = null;
     this.windGain = null;
+    this.tireHumOsc = null;
+    this.tireHumGain = null;
     this.isRunning = false;
   }
 
@@ -432,7 +446,9 @@ export class EngineAudioController {
       !this.noiseFilter ||
       !this.noiseGain ||
       !this.windFilter ||
-      !this.windGain
+      !this.windGain ||
+      !this.tireHumOsc ||
+      !this.tireHumGain
     ) {
       return;
     }
@@ -451,11 +467,19 @@ export class EngineAudioController {
     const dbKillerInstalled = params.dbKillerInstalled ?? true;
     const acoustics = resolveExhaustAcoustics(exhaust, dbKillerInstalled);
 
-    // Aerodynamic wind-rush noise scaled by v_mps^2
+    // Aerodynamic wind-rush noise (v_mps^2) + subtle tire road hum
     const speedMps = Math.abs(params.speedMps ?? 0);
-    const windRatio = Math.min(1, (speedMps * speedMps) / (46 * 46));
-    this.windFilter.frequency.setTargetAtTime(260 + windRatio * 1450, now, 0.05);
-    this.windGain.gain.setTargetAtTime(0.0005 + windRatio * 0.11, now, 0.05);
+    const windRatio = Math.min(1, (speedMps * speedMps) / (44 * 44));
+    this.windFilter.frequency.setTargetAtTime(260 + windRatio * 1550, now, 0.05);
+    this.windGain.gain.setTargetAtTime(0.0005 + windRatio * 0.125, now, 0.05);
+
+    const tireRatio = Math.min(1, speedMps / 38);
+    this.tireHumOsc.frequency.setTargetAtTime(68 + tireRatio * 135, now, 0.05);
+    this.tireHumGain.gain.setTargetAtTime(
+      speedMps > 1.5 ? 0.003 + tireRatio * 0.022 : 0.0005,
+      now,
+      0.05,
+    );
 
     const loudnessGainBoost = Math.pow(10, acoustics.loudnessOffsetDb / 36);
     const targetMaster = this.muted ? 0 : Math.min(0.56, 0.34 * loudnessGainBoost);

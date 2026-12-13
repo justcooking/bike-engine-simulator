@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type React from 'react';
 
 export interface RiderInputState {
   throttleUpHeld: boolean;
@@ -7,6 +8,9 @@ export interface RiderInputState {
   clutchPulledHeld: boolean;
   clutchDumpHeld: boolean;
   starterHeld: boolean;
+  steerLeftHeld: boolean;
+  steerRightHeld: boolean;
+  pointerSteerAxis: number; // -1 (left) .. +1 (right) from horizontal drag bar
   lockedThrottle: number; // 0..1 (0 = unlocked / return-spring active)
 }
 
@@ -15,17 +19,21 @@ export interface RiderControlHandlers {
   onDownshift?: () => void;
   onNeutral?: () => void;
   onKillswitch?: () => void;
+  onCycleCamera?: () => void;
+  onToggleWorkspace?: () => void;
   onFirstInteraction?: () => void;
   getCurrentThrottle?: () => number;
 }
 
 export interface UseRiderControlsResult {
   stateRef: React.MutableRefObject<RiderInputState>;
+  heldKeysRef: React.MutableRefObject<Set<string>>;
   lockedThrottleUi: number;
   clutchPulledUi: boolean;
   brakeHeldUi: boolean;
   starterHeldUi: boolean;
   throttleUpHeldUi: boolean;
+  steerAxisUi: number;
   toggleLockThrottle: (currentThrottle?: number) => void;
   clearThrottleLock: () => void;
   setThrottleUpHold: (held: boolean) => void;
@@ -33,11 +41,19 @@ export interface UseRiderControlsResult {
   setBrakeHold: (held: boolean) => void;
   setStarterHold: (held: boolean) => void;
   setClutchDumpHold: (held: boolean) => void;
+  setSteerLeftHold: (held: boolean) => void;
+  setSteerRightHold: (held: boolean) => void;
+  setPointerSteerAxis: (axis: number) => void;
   triggerKillswitch: () => void;
   triggerUpshift: () => void;
   triggerDownshift: () => void;
   triggerNeutral: () => void;
+  triggerCycleCamera: () => void;
   syncUiFromRef: () => void;
+}
+
+function clampAxis(val: number): number {
+  return Math.max(-1, Math.min(1, val));
 }
 
 export function useRiderControls(
@@ -48,6 +64,16 @@ export function useRiderControls(
     handlersRef.current = handlers;
   }, [handlers]);
 
+  const heldKeysRef = useRef<Set<string>>(new Set<string>());
+  const pointerHoldsRef = useRef({
+    throttleUp: false,
+    brake: false,
+    clutch: false,
+    starter: false,
+    steerLeft: false,
+    steerRight: false,
+  });
+
   const stateRef = useRef<RiderInputState>({
     throttleUpHeld: false,
     fastTwistHeld: false,
@@ -55,6 +81,9 @@ export function useRiderControls(
     clutchPulledHeld: false,
     clutchDumpHeld: false,
     starterHeld: false,
+    steerLeftHeld: false,
+    steerRightHeld: false,
+    pointerSteerAxis: 0,
     lockedThrottle: 0,
   });
 
@@ -63,6 +92,30 @@ export function useRiderControls(
   const [brakeHeldUi, setBrakeHeldUi] = useState<boolean>(false);
   const [starterHeldUi, setStarterHeldUi] = useState<boolean>(false);
   const [throttleUpHeldUi, setThrottleUpHeldUi] = useState<boolean>(false);
+  const [steerAxisUi, setSteerAxisUi] = useState<number>(0);
+
+  const recomputeHeldState = useCallback(() => {
+    const keys = heldKeysRef.current;
+    const ptr = pointerHoldsRef.current;
+    const s = stateRef.current;
+
+    s.throttleUpHeld = ptr.throttleUp || keys.has('KeyW') || keys.has('ArrowUp');
+    s.fastTwistHeld = keys.has('ShiftLeft') || keys.has('ShiftRight');
+    s.brakeHeld = ptr.brake || keys.has('KeyS') || keys.has('ArrowDown');
+    s.clutchPulledHeld = ptr.clutch || keys.has('Space') || keys.has('KeyC');
+    s.clutchDumpHeld = keys.has('KeyX');
+    s.starterHeld = ptr.starter || keys.has('KeyE');
+    s.steerLeftHeld = ptr.steerLeft || keys.has('ArrowLeft') || keys.has('KeyQ');
+    s.steerRightHeld = ptr.steerRight || keys.has('ArrowRight') || keys.has('KeyR');
+
+    setThrottleUpHeldUi(s.throttleUpHeld);
+    setBrakeHeldUi(s.brakeHeld);
+    setClutchPulledUi(s.clutchPulledHeld);
+    setStarterHeldUi(s.starterHeld);
+
+    const keyAxis = (s.steerRightHeld ? 1 : 0) - (s.steerLeftHeld ? 1 : 0);
+    setSteerAxisUi(keyAxis !== 0 ? keyAxis : s.pointerSteerAxis);
+  }, []);
 
   const syncUiFromRef = useCallback(() => {
     const s = stateRef.current;
@@ -71,6 +124,8 @@ export function useRiderControls(
     setBrakeHeldUi(s.brakeHeld);
     setStarterHeldUi(s.starterHeld);
     setThrottleUpHeldUi(s.throttleUpHeld);
+    const keyAxis = (s.steerRightHeld ? 1 : 0) - (s.steerLeftHeld ? 1 : 0);
+    setSteerAxisUi(keyAxis !== 0 ? keyAxis : s.pointerSteerAxis);
   }, []);
 
   const clearThrottleLock = useCallback(() => {
@@ -90,7 +145,6 @@ export function useRiderControls(
       const liveThrottle =
         explicitThrottle ?? handlersRef.current.getCurrentThrottle?.() ?? 0;
       if (liveThrottle <= 0.02) {
-        // Nothing to lock when throttle is closed
         s.lockedThrottle = 0;
         setLockedThrottleUi(0);
         return;
@@ -101,56 +155,98 @@ export function useRiderControls(
     }
   }, []);
 
-  const setThrottleUpHold = useCallback((held: boolean) => {
-    if (held) {
-      handlersRef.current.onFirstInteraction?.();
-    }
-    stateRef.current.throttleUpHeld = held;
-    setThrottleUpHeldUi(held);
-  }, []);
-
-  const setClutchPulledHold = useCallback((held: boolean) => {
-    if (held) {
-      handlersRef.current.onFirstInteraction?.();
-    }
-    stateRef.current.clutchPulledHeld = held;
-    setClutchPulledUi(held);
-  }, []);
-
-  const setBrakeHold = useCallback((held: boolean) => {
-    if (held) {
-      handlersRef.current.onFirstInteraction?.();
-      if (stateRef.current.lockedThrottle !== 0) {
-        stateRef.current.lockedThrottle = 0;
-        setLockedThrottleUi(0);
+  const setThrottleUpHold = useCallback(
+    (held: boolean) => {
+      if (held) {
+        handlersRef.current.onFirstInteraction?.();
       }
-    }
-    stateRef.current.brakeHeld = held;
-    setBrakeHeldUi(held);
-  }, []);
+      pointerHoldsRef.current.throttleUp = held;
+      recomputeHeldState();
+    },
+    [recomputeHeldState],
+  );
 
-  const setStarterHold = useCallback((held: boolean) => {
-    if (held) {
-      handlersRef.current.onFirstInteraction?.();
-    }
-    stateRef.current.starterHeld = held;
-    setStarterHeldUi(held);
-  }, []);
+  const setClutchPulledHold = useCallback(
+    (held: boolean) => {
+      if (held) {
+        handlersRef.current.onFirstInteraction?.();
+      }
+      pointerHoldsRef.current.clutch = held;
+      recomputeHeldState();
+    },
+    [recomputeHeldState],
+  );
+
+  const setBrakeHold = useCallback(
+    (held: boolean) => {
+      if (held) {
+        handlersRef.current.onFirstInteraction?.();
+        if (stateRef.current.lockedThrottle !== 0) {
+          stateRef.current.lockedThrottle = 0;
+          setLockedThrottleUi(0);
+        }
+      }
+      pointerHoldsRef.current.brake = held;
+      recomputeHeldState();
+    },
+    [recomputeHeldState],
+  );
+
+  const setStarterHold = useCallback(
+    (held: boolean) => {
+      if (held) {
+        handlersRef.current.onFirstInteraction?.();
+      }
+      pointerHoldsRef.current.starter = held;
+      recomputeHeldState();
+    },
+    [recomputeHeldState],
+  );
 
   const setClutchDumpHold = useCallback((held: boolean) => {
     stateRef.current.clutchDumpHeld = held;
   }, []);
 
+  const setSteerLeftHold = useCallback(
+    (held: boolean) => {
+      if (held) {
+        handlersRef.current.onFirstInteraction?.();
+      }
+      pointerHoldsRef.current.steerLeft = held;
+      recomputeHeldState();
+    },
+    [recomputeHeldState],
+  );
+
+  const setSteerRightHold = useCallback(
+    (held: boolean) => {
+      if (held) {
+        handlersRef.current.onFirstInteraction?.();
+      }
+      pointerHoldsRef.current.steerRight = held;
+      recomputeHeldState();
+    },
+    [recomputeHeldState],
+  );
+
+  const setPointerSteerAxis = useCallback((axis: number) => {
+    const clamped = clampAxis(axis);
+    stateRef.current.pointerSteerAxis = clamped;
+    setSteerAxisUi(clamped);
+  }, []);
+
   const triggerKillswitch = useCallback(() => {
     handlersRef.current.onFirstInteraction?.();
     stateRef.current.lockedThrottle = 0;
-    stateRef.current.throttleUpHeld = false;
-    stateRef.current.starterHeld = false;
+    pointerHoldsRef.current.throttleUp = false;
+    pointerHoldsRef.current.starter = false;
+    heldKeysRef.current.delete('KeyW');
+    heldKeysRef.current.delete('ArrowUp');
+    heldKeysRef.current.delete('KeyE');
     setLockedThrottleUi(0);
-    setThrottleUpHeldUi(false);
-    setStarterHeldUi(false);
+    recomputeHeldState();
     handlersRef.current.onKillswitch?.();
-  }, []);
+  }, [recomputeHeldState]);
 
   const triggerUpshift = useCallback(() => {
     handlersRef.current.onFirstInteraction?.();
@@ -167,6 +263,11 @@ export function useRiderControls(
     handlersRef.current.onNeutral?.();
   }, []);
 
+  const triggerCycleCamera = useCallback(() => {
+    handlersRef.current.onFirstInteraction?.();
+    handlersRef.current.onCycleCamera?.();
+  }, []);
+
   useEffect(() => {
     const isFormElement = (target: EventTarget | null): boolean => {
       if (!(target instanceof HTMLElement)) {
@@ -176,18 +277,16 @@ export function useRiderControls(
       return tag === 'input' || tag === 'select' || tag === 'textarea' || target.isContentEditable;
     };
 
-    const releaseAllMomentary = () => {
-      const s = stateRef.current;
-      s.throttleUpHeld = false;
-      s.fastTwistHeld = false;
-      s.brakeHeld = false;
-      s.clutchPulledHeld = false;
-      s.clutchDumpHeld = false;
-      s.starterHeld = false;
-      setThrottleUpHeldUi(false);
-      setBrakeHeldUi(false);
-      setClutchPulledUi(false);
-      setStarterHeldUi(false);
+    const releaseAll = () => {
+      heldKeysRef.current.clear();
+      pointerHoldsRef.current.throttleUp = false;
+      pointerHoldsRef.current.brake = false;
+      pointerHoldsRef.current.clutch = false;
+      pointerHoldsRef.current.starter = false;
+      pointerHoldsRef.current.steerLeft = false;
+      pointerHoldsRef.current.steerRight = false;
+      stateRef.current.pointerSteerAxis = 0;
+      recomputeHeldState();
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -195,36 +294,26 @@ export function useRiderControls(
         return;
       }
 
-      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+      if (
+        e.code === 'Space' ||
+        e.code === 'ArrowUp' ||
+        e.code === 'ArrowDown' ||
+        e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight' ||
+        e.code === 'Tab'
+      ) {
         e.preventDefault();
       }
 
       handlersRef.current.onFirstInteraction?.();
-      const s = stateRef.current;
-
-      if (e.key === 'Shift') {
-        s.fastTwistHeld = true;
-      }
+      heldKeysRef.current.add(e.code);
 
       if (!e.repeat) {
-        if (e.code === 'KeyW' || e.code === 'ArrowUp') {
-          s.throttleUpHeld = true;
-          setThrottleUpHeldUi(true);
-        } else if (e.code === 'KeyS' || e.code === 'ArrowDown') {
-          s.brakeHeld = true;
-          if (s.lockedThrottle !== 0) {
-            s.lockedThrottle = 0;
+        if (e.code === 'KeyS' || e.code === 'ArrowDown') {
+          if (stateRef.current.lockedThrottle !== 0) {
+            stateRef.current.lockedThrottle = 0;
             setLockedThrottleUi(0);
           }
-          setBrakeHeldUi(true);
-        } else if (e.code === 'Space' || e.code === 'KeyC') {
-          s.clutchPulledHeld = true;
-          setClutchPulledUi(true);
-        } else if (e.code === 'KeyX') {
-          s.clutchDumpHeld = true;
-        } else if (e.code === 'KeyE') {
-          s.starterHeld = true;
-          setStarterHeldUi(true);
         } else if (e.code === 'KeyL') {
           toggleLockThrottle();
         } else if (e.code === 'KeyK') {
@@ -235,73 +324,65 @@ export function useRiderControls(
           handlersRef.current.onDownshift?.();
         } else if (e.code === 'KeyN') {
           handlersRef.current.onNeutral?.();
+        } else if (e.code === 'KeyV') {
+          handlersRef.current.onCycleCamera?.();
+        } else if (e.code === 'Tab') {
+          handlersRef.current.onToggleWorkspace?.();
         }
       }
+
+      recomputeHeldState();
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      const s = stateRef.current;
-      if (e.key === 'Shift') {
-        s.fastTwistHeld = false;
-      } else if (e.code === 'KeyW' || e.code === 'ArrowUp') {
-        s.throttleUpHeld = false;
-        setThrottleUpHeldUi(false);
-      } else if (e.code === 'KeyS' || e.code === 'ArrowDown') {
-        s.brakeHeld = false;
-        setBrakeHeldUi(false);
-      } else if (e.code === 'Space' || e.code === 'KeyC') {
-        s.clutchPulledHeld = false;
-        setClutchPulledUi(false);
-      } else if (e.code === 'KeyX') {
-        s.clutchDumpHeld = false;
-      } else if (e.code === 'KeyE') {
-        s.starterHeld = false;
-        setStarterHeldUi(false);
-      }
+      heldKeysRef.current.delete(e.code);
+      recomputeHeldState();
     };
 
     const handleGlobalPointerRelease = () => {
-      const s = stateRef.current;
-      if (s.throttleUpHeld) {
-        s.throttleUpHeld = false;
-        setThrottleUpHeldUi(false);
-      }
-      if (s.brakeHeld) {
-        s.brakeHeld = false;
-        setBrakeHeldUi(false);
-      }
-      if (s.clutchPulledHeld) {
-        s.clutchPulledHeld = false;
-        setClutchPulledUi(false);
-      }
-      if (s.starterHeld) {
-        s.starterHeld = false;
-        setStarterHeldUi(false);
+      const ptr = pointerHoldsRef.current;
+      if (
+        ptr.throttleUp ||
+        ptr.brake ||
+        ptr.clutch ||
+        ptr.starter ||
+        ptr.steerLeft ||
+        ptr.steerRight
+      ) {
+        ptr.throttleUp = false;
+        ptr.brake = false;
+        ptr.clutch = false;
+        ptr.starter = false;
+        ptr.steerLeft = false;
+        ptr.steerRight = false;
+        recomputeHeldState();
       }
     };
 
     window.addEventListener('keydown', handleKeyDown, { passive: false });
     window.addEventListener('keyup', handleKeyUp);
-    window.addEventListener('blur', releaseAllMomentary);
+    window.addEventListener('blur', releaseAll);
     window.addEventListener('pointerup', handleGlobalPointerRelease);
     window.addEventListener('pointercancel', handleGlobalPointerRelease);
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('blur', releaseAllMomentary);
+      window.removeEventListener('blur', releaseAll);
       window.removeEventListener('pointerup', handleGlobalPointerRelease);
       window.removeEventListener('pointercancel', handleGlobalPointerRelease);
     };
-  }, [toggleLockThrottle, triggerKillswitch]);
+  }, [recomputeHeldState, toggleLockThrottle, triggerKillswitch]);
 
   return {
     stateRef,
+    heldKeysRef,
     lockedThrottleUi,
     clutchPulledUi,
     brakeHeldUi,
     starterHeldUi,
     throttleUpHeldUi,
+    steerAxisUi,
     toggleLockThrottle,
     clearThrottleLock,
     setThrottleUpHold,
@@ -309,10 +390,14 @@ export function useRiderControls(
     setBrakeHold,
     setStarterHold,
     setClutchDumpHold,
+    setSteerLeftHold,
+    setSteerRightHold,
+    setPointerSteerAxis,
     triggerKillswitch,
     triggerUpshift,
     triggerDownshift,
     triggerNeutral,
+    triggerCycleCamera,
     syncUiFromRef,
   };
 }

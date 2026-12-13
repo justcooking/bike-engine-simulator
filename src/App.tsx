@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ENGINE_PRESETS, type EnginePreset } from './data/engines';
-import { EXHAUST_PROFILES, type ExhaustProfile } from './data/exhausts';
-import { EngineCadCanvas, type ExhaustFlameState } from './components/EngineCadCanvas';
+import { ENGINE_PRESETS } from './data/engines';
+import type { EnginePreset } from './data/engines';
+import { EXHAUST_PROFILES } from './data/exhausts';
+import type { ExhaustProfile } from './data/exhausts';
+import { getRouteProfile, getRouteSampleAtDistance, ROAD_ROUTES } from './data/routes';
+import type { RoadCameraMode, RoadRouteId } from './data/routes';
+import { EngineCadCanvas } from './components/EngineCadCanvas';
+import type { ExhaustFlameState } from './components/EngineCadCanvas';
 import { FiringPhaseWheel } from './components/FiringPhaseWheel';
 import { OscilloscopeCanvas } from './components/OscilloscopeCanvas';
 import { GearingSawtoothChart } from './components/charts/GearingSawtoothChart';
@@ -13,28 +18,32 @@ import { useRiderControls } from './hooks/useRiderControls';
 import {
   applyGearShift,
   computeCoupledRpm,
-  type DrivetrainControls,
-  type DrivetrainMode,
-  type EngineRunState,
   getEffectiveSprockets,
   getOverallRatio,
-  type SprocketMod,
   stepDrivetrainPhysics,
 } from './physics/drivetrain';
-import {
-  type ChassisState,
-  createInitialChassisState,
-  getRoadGradePctAtDistance,
-  ROAD_ROUTES,
-  type RoadRouteId,
-  stepChassisPhysics,
-} from './physics/chassis';
-import { evaluateMechanicalStress, type MechanicalStressReport } from './physics/stress';
+import type {
+  DrivetrainControls,
+  DrivetrainMode,
+  EngineRunState,
+  SprocketMod,
+} from './physics/drivetrain';
+import { createInitialChassisState, stepChassisPhysics } from './physics/chassis';
+import type { ChassisState } from './physics/chassis';
+import { evaluateMechanicalStress } from './physics/stress';
+import type { MechanicalStressReport } from './physics/stress';
 import './App.css';
 
 const TUTORIAL_STORAGE_KEY = 'bikeSimTutorialSeen_v1';
 
 type WorkspaceViewMode = 'LAB_BENCH' | 'ROAD_TRACK';
+
+const CAMERA_ORDER: readonly RoadCameraMode[] = ['pov', 'side', 'chase'];
+const CAMERA_LABELS: Record<RoadCameraMode, string> = {
+  pov: '1: Handlebar POV',
+  side: '2: Side Suspension',
+  chase: '3: Exhaust Chase',
+};
 
 interface TelemetrySnapshot {
   runState: EngineRunState;
@@ -57,6 +66,8 @@ interface TelemetrySnapshot {
   gttActive: boolean;
   starterInterlockBlocked: boolean;
   liveRoadGradePct: number;
+  leanAngleDeg: number;
+  forkCompressionMm: number;
   stress: MechanicalStressReport;
 }
 
@@ -166,6 +177,8 @@ function buildInitialTelemetry(
     gttActive: false,
     starterInterlockBlocked: false,
     liveRoadGradePct: controls.inclinePct,
+    leanAngleDeg: 0,
+    forkCompressionMm: 44,
     stress,
   };
 }
@@ -185,7 +198,8 @@ export function App() {
   const [dbKillerInstalled, setDbKillerInstalled] = useState<boolean>(true);
 
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>('LAB_BENCH');
-  const [routeId, setRouteId] = useState<RoadRouteId>('flat-drag');
+  const [routeId, setRouteId] = useState<RoadRouteId>('malabar-nh66');
+  const [cameraMode, setCameraMode] = useState<RoadCameraMode>('pov');
   const [showXrayPip, setShowXrayPip] = useState<boolean>(true);
 
   const [mode, setMode] = useState<DrivetrainMode>('ROAD_DYNO');
@@ -219,7 +233,7 @@ export function App() {
   }, [muted]);
 
   const viewModeRef = useRef<WorkspaceViewMode>('LAB_BENCH');
-  const routeIdRef = useRef<RoadRouteId>('flat-drag');
+  const routeIdRef = useRef<RoadRouteId>('malabar-nh66');
   useEffect(() => {
     viewModeRef.current = viewMode;
     routeIdRef.current = routeId;
@@ -341,6 +355,23 @@ export function App() {
     audioRef.current?.triggerStallClunk();
   }, [ensureAudio]);
 
+  const handleCycleCamera = useCallback(() => {
+    setCameraMode((prev) => {
+      const idx = CAMERA_ORDER.indexOf(prev);
+      return CAMERA_ORDER[(idx + 1) % CAMERA_ORDER.length];
+    });
+  }, []);
+
+  const handleToggleWorkspace = useCallback(() => {
+    setViewMode((prev) => {
+      const next: WorkspaceViewMode = prev === 'LAB_BENCH' ? 'ROAD_TRACK' : 'LAB_BENCH';
+      if (next === 'ROAD_TRACK') {
+        setMode('ROAD_DYNO');
+      }
+      return next;
+    });
+  }, []);
+
   const getCurrentThrottle = useCallback(() => throttleRef.current, []);
 
   const rider = useRiderControls({
@@ -348,6 +379,8 @@ export function App() {
     onDownshift: handleDownshift,
     onNeutral: handleNeutral,
     onKillswitch: handleKillswitch,
+    onCycleCamera: handleCycleCamera,
+    onToggleWorkspace: handleToggleWorkspace,
     onFirstInteraction: ensureAudio,
     getCurrentThrottle,
   });
@@ -371,7 +404,6 @@ export function App() {
     (nextMode: WorkspaceViewMode) => {
       ensureAudio();
       setViewMode(nextMode);
-      // Seamlessly ensure On-Road Dyno is active when entering Track Mode without touching RPM/speed/gear
       if (nextMode === 'ROAD_TRACK' && mode === 'FREE_REV') {
         setMode('ROAD_DYNO');
       }
@@ -507,10 +539,13 @@ export function App() {
       lastTime = now;
       const dt = Math.max(0.001, Math.min(0.05, rawDt));
 
-      // In Road Test Track Mode, procedural route grade overrides manual slider grade
       const isTrackMode = viewModeRef.current === 'ROAD_TRACK';
       const activeGradePct = isTrackMode
-        ? getRoadGradePctAtDistance(routeIdRef.current, chassisRef.current.distanceM)
+        ? getRouteSampleAtDistance(
+            routeIdRef.current,
+            chassisRef.current.distanceM,
+            controlsRef.current.inclinePct,
+          ).gradePct
         : controlsRef.current.inclinePct;
 
       const stepControls: DrivetrainControls = {
@@ -544,10 +579,16 @@ export function App() {
         joltTimeoutId = window.setTimeout(() => setStallJoltActive(false), 380);
       }
 
-      // Step 2D Rigid-Body Chassis & Suspension continuously across both modes
+      const keySteer =
+        (riderStateRef.current.steerRightHeld ? 1 : 0) -
+        (riderStateRef.current.steerLeftHeld ? 1 : 0);
+      const steerInput = keySteer !== 0 ? keySteer : riderStateRef.current.pointerSteerAxis;
+
       const chassisOut = stepChassisPhysics({
         preset,
         routeId: routeIdRef.current,
+        manualInclinePct: controlsRef.current.inclinePct,
+        steerInput,
         dt,
         speedMps: step.speedMps,
         netAccelMps2: step.netAccelMps2,
@@ -646,6 +687,8 @@ export function App() {
           gttActive: step.gttActive,
           starterInterlockBlocked: step.starterInterlockBlocked,
           liveRoadGradePct: activeGradePct,
+          leanAngleDeg: chassisOut.state.leanAngleDeg,
+          forkCompressionMm: chassisOut.state.forkCompressionMm,
           stress,
         });
       }
@@ -670,6 +713,7 @@ export function App() {
 
   const { frontTeeth, rearTeeth, finalDriveRatio } = getEffectiveSprockets(preset, sprocketMod);
   const liveOverallRatio = getOverallRatio(preset, gearIndex, sprocketMod);
+  const activeRouteProfile = getRouteProfile(routeId);
 
   const pistonShearGaugePct = Math.min(100, (telemetry.stress.pistonSpeedMps / 24) * 100);
   const rodInertiaGaugePct = Math.min(100, (telemetry.stress.peakPistonGs / 4500) * 100);
@@ -701,7 +745,7 @@ export function App() {
       <header className="lab-header">
         <div>
           <p className="eyebrow">POWERTRAIN &amp; DYNAMICS SIMULATION LAB</p>
-          <h1>Stroke &amp; Firing — Coupled Gearbox, Exhaust Waveguide &amp; Track Lab</h1>
+          <h1>Stroke &amp; Firing — Engineering Bench ⇄ Playable Road Simulator</h1>
         </div>
         <div className="header-controls">
           <div className="mode-toggle workspace-toggle" role="group" aria-label="Workspace View Mode">
@@ -709,6 +753,7 @@ export function App() {
               type="button"
               className={viewMode === 'LAB_BENCH' ? 'active' : ''}
               onClick={() => handleSelectWorkspaceMode('LAB_BENCH')}
+              title="Switch to Dyno & Cutaway Lab Bench (Tab)"
             >
               Lab Bench
             </button>
@@ -716,8 +761,9 @@ export function App() {
               type="button"
               className={viewMode === 'ROAD_TRACK' ? 'active' : ''}
               onClick={() => handleSelectWorkspaceMode('ROAD_TRACK')}
+              title="Switch to Playable Road Simulator (Tab)"
             >
-              Road Test Track
+              Road Simulator
             </button>
           </div>
           {viewMode === 'LAB_BENCH' && (
@@ -796,7 +842,7 @@ export function App() {
           </span>
         </div>
         <div className="metric-card">
-          <span className="metric-label">Road Speed &amp; Accel</span>
+          <span className="metric-label">Road Speed &amp; Grade</span>
           <strong className="metric-value">
             {telemetry.speedKph < -0.5
               ? `REV ${Math.abs(telemetry.speedKph).toFixed(1)} km/h`
@@ -869,12 +915,12 @@ export function App() {
         </div>
       </section>
 
-      {/* ROAD TEST TRACK MODE STAGE */}
+      {/* PLAYABLE ROAD SIMULATOR MODE STAGE */}
       {viewMode === 'ROAD_TRACK' && (
-        <section className="panel road-track-panel tabular-nums" aria-label="Open Road and Hill-Climb Simulator">
+        <section className="panel road-track-panel tabular-nums" aria-label="Playable Road Simulator">
           <div className="panel-head-inline">
             <div className="route-selector-group">
-              <h2>Open Road &amp; Hill-Climb Test Track</h2>
+              <h2>Playable Road Simulator</h2>
               <div className="route-pills">
                 {ROAD_ROUTES.map((route) => (
                   <button
@@ -887,12 +933,20 @@ export function App() {
                       chassisRef.current = createInitialChassisState();
                     }}
                   >
-                    {route.name}
+                    {route.shortName}
                   </button>
                 ))}
               </div>
             </div>
             <div className="track-toolbar">
+              <button
+                type="button"
+                className="link-btn"
+                onClick={handleCycleCamera}
+                title="Cycle Camera Angle (V)"
+              >
+                Cam [V]: {CAMERA_LABELS[cameraMode]}
+              </button>
               <button
                 type="button"
                 className={`link-btn ${showXrayPip ? 'pip-active' : ''}`}
@@ -911,6 +965,7 @@ export function App() {
               preset={preset}
               exhaust={exhaust}
               routeId={routeId}
+              cameraMode={cameraMode}
               chassisRef={chassisRef}
               exhaustFlameRef={exhaustFlameRef}
               speedKph={telemetry.speedKph}
@@ -956,6 +1011,70 @@ export function App() {
                     exhaustFlameRef={exhaustFlameRef}
                   />
                 </div>
+              </div>
+            )}
+          </div>
+
+          {/* Steering / Lean Bar + Dyno Strip Incline & Sprocket Controls */}
+          <div className="steer-strip">
+            <div className="steer-bar-group">
+              <span className="panel-meta">
+                Steer / Lean (<code>←/→</code> or <code>Q/R</code>):{' '}
+                <strong>
+                  {telemetry.leanAngleDeg >= 0 ? '+' : ''}
+                  {telemetry.leanAngleDeg.toFixed(0)}°
+                </strong>{' '}
+                · Fork <strong>{Math.round(telemetry.forkCompressionMm)} mm</strong>
+              </span>
+              <div className="steer-slider-row">
+                <button
+                  type="button"
+                  className="link-btn"
+                  onPointerDown={() => rider.setSteerLeftHold(true)}
+                  onPointerUp={() => rider.setSteerLeftHold(false)}
+                  onPointerLeave={() => rider.setSteerLeftHold(false)}
+                >
+                  ← Lean L
+                </button>
+                <input
+                  type="range"
+                  min={-100}
+                  max={100}
+                  value={Math.round(rider.steerAxisUi * 100)}
+                  onChange={(e) => rider.setPointerSteerAxis(Number(e.target.value) / 100)}
+                  onPointerUp={() => rider.setPointerSteerAxis(0)}
+                  aria-label="Motorcycle Lean Angle Steering"
+                  className="steer-range"
+                />
+                <button
+                  type="button"
+                  className="link-btn"
+                  onPointerDown={() => rider.setSteerRightHold(true)}
+                  onPointerUp={() => rider.setSteerRightHold(false)}
+                  onPointerLeave={() => rider.setSteerRightHold(false)}
+                >
+                  Lean R →
+                </button>
+              </div>
+            </div>
+
+            {activeRouteProfile.usesManualIncline && (
+              <div className="dyno-strip-tuning">
+                <label htmlFor="track-incline-slider" className="panel-meta">
+                  Strip Incline: <strong>{inclinePct.toFixed(1)}%</strong>
+                </label>
+                <input
+                  id="track-incline-slider"
+                  type="range"
+                  min={0}
+                  max={14}
+                  step={0.5}
+                  value={inclinePct}
+                  onChange={(e) => setInclinePct(Number(e.target.value))}
+                />
+                <span className="panel-meta">
+                  Sprockets: <strong>{frontTeeth}T / {rearTeeth}T</strong>
+                </span>
               </div>
             )}
           </div>

@@ -9,8 +9,8 @@ const SLICE_COUNT = 72;
 const SLICE_STEP_M = 3.2;
 const BEHIND_SLICES = 5;
 const ROAD_HALF_WIDTH = 4.5;
-const CURB_WIDTH = 0.55;
-const TERRAIN_EXTENT = 38;
+const CURB_WIDTH = 0.62;
+const TERRAIN_EXTENT = 40;
 const MAX_REFLECTORS = 84;
 const MAX_POSTS = 72;
 const MAX_TREES = 48;
@@ -26,6 +26,46 @@ export interface DynamicTrackSystem {
     weather: WeatherPreset,
   ) => void;
   dispose: () => void;
+}
+
+function createToonGradientTexture(): THREE.DataTexture {
+  const data = new Uint8Array([
+    68, 68, 68, 255,
+    132, 132, 132, 255,
+    198, 198, 198, 255,
+    255, 255, 255, 255,
+  ]);
+  const tex = new THREE.DataTexture(data, 4, 1, THREE.RGBAFormat);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createApexCurbTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // High-contrast red-and-white painted racing apex curbs with bold ink borders
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(0, 0, 64, 128);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 128, 64, 128);
+    ctx.fillStyle = '#09090B';
+    ctx.fillRect(0, 0, 6, 256);
+    ctx.fillRect(58, 0, 6, 256);
+    ctx.fillRect(0, 125, 64, 5);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 34);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function buildRibbonGeometry(sliceCount: number): THREE.BufferGeometry {
@@ -66,15 +106,17 @@ export function createDynamicTrackSystem(
   textures: ProceduralTextureLibrary,
 ): DynamicTrackSystem {
   const group = new THREE.Group();
+  const toonGrad = createToonGradientTexture();
+  const curbTex = createApexCurbTexture();
 
-  // 1. Road Asphalt Ribbon (PBR textured)
+  // 1. High-Contrast Stylized Asphalt Ribbon
   const roadGeo = buildRibbonGeometry(SLICE_COUNT);
   const roadMat = new THREE.MeshStandardMaterial({
     map: textures.asphalt.albedoMap,
     roughnessMap: textures.asphalt.roughnessMap,
     bumpMap: textures.asphalt.bumpMap,
-    bumpScale: 0.045,
-    roughness: 0.88,
+    bumpScale: 0.04,
+    roughness: 0.85,
     metalness: 0.08,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
@@ -82,13 +124,12 @@ export function createDynamicTrackSystem(
   roadMesh.frustumCulled = false;
   group.add(roadMesh);
 
-  // 2. Left & Right Curbs
+  // 2. Red-and-White Painted Apex Curbs
   const leftCurbGeo = buildRibbonGeometry(SLICE_COUNT);
   const rightCurbGeo = buildRibbonGeometry(SLICE_COUNT);
-  const curbMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    roughness: 0.65,
-    metalness: 0.12,
+  const curbMat = new THREE.MeshToonMaterial({
+    map: curbTex,
+    gradientMap: toonGrad,
   });
   const leftCurbMesh = new THREE.Mesh(leftCurbGeo, curbMat);
   const rightCurbMesh = new THREE.Mesh(rightCurbGeo, curbMat);
@@ -96,13 +137,12 @@ export function createDynamicTrackSystem(
   rightCurbMesh.frustumCulled = false;
   group.add(leftCurbMesh, rightCurbMesh);
 
-  // 3. Left & Right Terrain / Ghat Cliff Shoulders
+  // 3. Cel-Shaded Terrain & Tiered Ghat Cliffs
   const leftTerrainGeo = buildRibbonGeometry(SLICE_COUNT);
   const rightTerrainGeo = buildRibbonGeometry(SLICE_COUNT);
-  const terrainMat = new THREE.MeshStandardMaterial({
-    color: 0x0d151c,
-    roughness: 0.95,
-    metalness: 0.02,
+  const terrainMat = new THREE.MeshToonMaterial({
+    color: 0x16242f,
+    gradientMap: toonGrad,
   });
   const leftTerrainMesh = new THREE.Mesh(leftTerrainGeo, terrainMat);
   const rightTerrainMesh = new THREE.Mesh(rightTerrainGeo, terrainMat);
@@ -110,13 +150,13 @@ export function createDynamicTrackSystem(
   rightTerrainMesh.frustumCulled = false;
   group.add(leftTerrainMesh, rightTerrainMesh);
 
-  // 4. Reflective Arabian Sea Water Plane (Malabar NH-66)
+  // 4. Reflective Arabian Sea Water Plane + Stylized Dusk Sun
   const seaGeo = new THREE.PlaneGeometry(520, 460);
   const seaMat = new THREE.MeshStandardMaterial({
-    color: 0x0b1f33,
-    emissive: 0x1e1320,
-    emissiveIntensity: 0.35,
-    roughness: 0.14,
+    color: 0x0f2d47,
+    emissive: 0x261729,
+    emissiveIntensity: 0.4,
+    roughness: 0.16,
     metalness: 0.72,
   });
   const seaMesh = new THREE.Mesh(seaGeo, seaMat);
@@ -124,7 +164,7 @@ export function createDynamicTrackSystem(
   seaMesh.position.set(140, -1.6, -120);
   group.add(seaMesh);
 
-  const sunGeo = new THREE.CircleGeometry(18, 32);
+  const sunGeo = new THREE.CircleGeometry(20, 32);
   const sunMat = new THREE.MeshBasicMaterial({
     color: 0xfb923c,
     fog: false,
@@ -133,8 +173,8 @@ export function createDynamicTrackSystem(
   sunMesh.position.set(78, 22, -235);
   group.add(sunMesh);
 
-  // 5. InstancedMesh: Retro-Reflective Cat's-Eye Lane Reflectors
-  const reflectorGeo = new THREE.BoxGeometry(0.18, 0.06, 0.28);
+  // 5. InstancedMesh: Glowing Cat's-Eye Lane Reflectors
+  const reflectorGeo = new THREE.BoxGeometry(0.2, 0.065, 0.3);
   const reflectorMat = new THREE.MeshStandardMaterial({
     color: 0xfde047,
     emissive: 0xf59e0b,
@@ -146,25 +186,30 @@ export function createDynamicTrackSystem(
   reflectorInst.frustumCulled = false;
   group.add(reflectorInst);
 
-  // 6. InstancedMesh: Steel W-Beam Highway Guardrails
-  const postGeo = new THREE.BoxGeometry(0.16, 0.85, 2.8);
-  const postMat = new THREE.MeshStandardMaterial({
-    map: textures.brushedMetal.albedoMap,
-    roughnessMap: textures.brushedMetal.roughnessMap,
-    color: 0xb8c4d4,
-    roughness: 0.42,
-    metalness: 0.78,
+  // 6. InstancedMesh: Cel-Shaded Steel W-Beam Guardrails + Dark-Ink BackSide Outlines
+  const postGeo = new THREE.BoxGeometry(0.18, 0.85, 2.8);
+  const postMat = new THREE.MeshToonMaterial({
+    color: 0xd1dae6,
+    gradientMap: toonGrad,
   });
   const guardrailInst = new THREE.InstancedMesh(postGeo, postMat, MAX_POSTS);
   guardrailInst.frustumCulled = false;
   group.add(guardrailInst);
 
-  // 7. InstancedMesh: Roadside Trees / Ghat Silhouettes
-  const treeGeo = new THREE.ConeGeometry(2.4, 9.5, 6);
-  const treeMat = new THREE.MeshStandardMaterial({
-    color: 0x0f2a22,
-    roughness: 0.92,
-    metalness: 0.02,
+  const postOutlineGeo = new THREE.BoxGeometry(0.23, 0.91, 2.86);
+  const inkOutlineMat = new THREE.MeshBasicMaterial({
+    color: 0x09090b,
+    side: THREE.BackSide,
+  });
+  const guardrailOutlineInst = new THREE.InstancedMesh(postOutlineGeo, inkOutlineMat, MAX_POSTS);
+  guardrailOutlineInst.frustumCulled = false;
+  group.add(guardrailOutlineInst);
+
+  // 7. InstancedMesh: Stylized Tiered Mountain / Coastal Trees
+  const treeGeo = new THREE.ConeGeometry(2.6, 9.8, 6);
+  const treeMat = new THREE.MeshToonMaterial({
+    color: 0x14532d,
+    gradientMap: toonGrad,
   });
   const treeInst = new THREE.InstancedMesh(treeGeo, treeMat, MAX_TREES);
   treeInst.frustumCulled = false;
@@ -178,25 +223,26 @@ export function createDynamicTrackSystem(
 
   const setWeather = (weather: WeatherPreset): void => {
     if (weather === 'monsoon-wet') {
-      // Wet tarmac reflects sky, headlights, and shift-lights cleanly
       roadMat.roughness = 0.24;
       roadMat.metalness = 0.28;
-      roadMat.bumpScale = 0.022;
+      roadMat.bumpScale = 0.02;
       reflectorMat.emissiveIntensity = 2.6;
-      terrainMat.color.setHex(0x091117);
+      terrainMat.color.setHex(0x0f1d28);
+      treeMat.color.setHex(0x0f3d26);
     } else if (weather === 'night-touge') {
       roadMat.roughness = 0.78;
       roadMat.metalness = 0.12;
-      roadMat.bumpScale = 0.045;
-      reflectorMat.emissiveIntensity = 3.4;
-      terrainMat.color.setHex(0x06090e);
+      roadMat.bumpScale = 0.04;
+      reflectorMat.emissiveIntensity = 3.5;
+      terrainMat.color.setHex(0x090f18);
+      treeMat.color.setHex(0x0a2619);
     } else {
-      // Golden Dusk
-      roadMat.roughness = 0.86;
+      roadMat.roughness = 0.85;
       roadMat.metalness = 0.08;
-      roadMat.bumpScale = 0.045;
+      roadMat.bumpScale = 0.04;
       reflectorMat.emissiveIntensity = 2.0;
-      terrainMat.color.setHex(0x0d151c);
+      terrainMat.color.setHex(0x16242f);
+      treeMat.color.setHex(0x14532d);
     }
   };
 
@@ -208,7 +254,7 @@ export function createDynamicTrackSystem(
     weather: WeatherPreset,
   ): void => {
     const profile = getRouteProfile(routeId);
-    curbMat.color.set(profile.horizonAccentColor);
+    void profile;
 
     const isCoastal = routeId === 'malabar-nh66';
     const isGhats = routeId === 'western-ghats';
@@ -220,9 +266,11 @@ export function createDynamicTrackSystem(
       sunMesh.position.y = 20 + Math.sin(timeSec * 0.2) * 0.6;
     }
 
-    textures.asphalt.albedoMap.offset.y = -(distanceM * 0.105) % 1;
-    textures.asphalt.roughnessMap.offset.y = textures.asphalt.albedoMap.offset.y;
-    textures.asphalt.bumpMap.offset.y = textures.asphalt.albedoMap.offset.y;
+    const scrollUv = -(distanceM * 0.105) % 1;
+    textures.asphalt.albedoMap.offset.y = scrollUv;
+    textures.asphalt.roughnessMap.offset.y = scrollUv;
+    textures.asphalt.bumpMap.offset.y = scrollUv;
+    curbTex.offset.y = -(distanceM * 0.148) % 1;
 
     centerX[BEHIND_SLICES] = 0;
     centerY[BEHIND_SLICES] = 0;
@@ -271,8 +319,8 @@ export function createDynamicTrackSystem(
     const ltPos = leftTerrainGeo.attributes.position as THREE.BufferAttribute;
     const rtPos = rightTerrainGeo.attributes.position as THREE.BufferAttribute;
 
-    const cliffLiftL = isGhats ? 14.5 : 0.2;
-    const cliffLiftR = isGhats ? -6.5 : isCoastal ? -1.4 : 0.2;
+    const cliffLiftL = isGhats ? 15.5 : 0.25;
+    const cliffLiftR = isGhats ? -6.5 : isCoastal ? -1.4 : 0.25;
 
     for (let i = 0; i < SLICE_COUNT; i++) {
       const cx = centerX[i];
@@ -288,11 +336,11 @@ export function createDynamicTrackSystem(
       roadPos.setXYZ(vR, cx + rightX * ROAD_HALF_WIDTH, cy, cz + rightZ * ROAD_HALF_WIDTH);
 
       const curbOuter = ROAD_HALF_WIDTH + CURB_WIDTH;
-      lcPos.setXYZ(vL, cx - rightX * curbOuter, cy + 0.04, cz - rightZ * curbOuter);
+      lcPos.setXYZ(vL, cx - rightX * curbOuter, cy + 0.045, cz - rightZ * curbOuter);
       lcPos.setXYZ(vR, cx - rightX * ROAD_HALF_WIDTH, cy + 0.02, cz - rightZ * ROAD_HALF_WIDTH);
 
       rcPos.setXYZ(vL, cx + rightX * ROAD_HALF_WIDTH, cy + 0.02, cz + rightZ * ROAD_HALF_WIDTH);
-      rcPos.setXYZ(vR, cx + rightX * curbOuter, cy + 0.04, cz + rightZ * curbOuter);
+      rcPos.setXYZ(vR, cx + rightX * curbOuter, cy + 0.045, cz + rightZ * curbOuter);
 
       ltPos.setXYZ(
         vL,
@@ -371,14 +419,20 @@ export function createDynamicTrackSystem(
     const firstRail = Math.floor(Math.max(0, distanceM - 12) / railStep) * railStep;
     for (let d = firstRail; d < distanceM + 205 && postIdx + 1 < MAX_POSTS; d += railStep) {
       if (placeAtWorldD(d, -(ROAD_HALF_WIDTH + CURB_WIDTH + 0.35), 0.55)) {
-        guardrailInst.setMatrixAt(postIdx++, dummy.matrix);
+        guardrailInst.setMatrixAt(postIdx, dummy.matrix);
+        guardrailOutlineInst.setMatrixAt(postIdx, dummy.matrix);
+        postIdx++;
       }
       if (placeAtWorldD(d, ROAD_HALF_WIDTH + CURB_WIDTH + 0.35, 0.55)) {
-        guardrailInst.setMatrixAt(postIdx++, dummy.matrix);
+        guardrailInst.setMatrixAt(postIdx, dummy.matrix);
+        guardrailOutlineInst.setMatrixAt(postIdx, dummy.matrix);
+        postIdx++;
       }
     }
     guardrailInst.count = postIdx;
+    guardrailOutlineInst.count = postIdx;
     guardrailInst.instanceMatrix.needsUpdate = true;
+    guardrailOutlineInst.instanceMatrix.needsUpdate = true;
 
     if (treeInst.visible) {
       const treeStep = 14;
@@ -402,6 +456,8 @@ export function createDynamicTrackSystem(
     setWeather,
     update,
     dispose: () => {
+      toonGrad.dispose();
+      curbTex.dispose();
       roadGeo.dispose();
       roadMat.dispose();
       leftCurbGeo.dispose();
@@ -418,6 +474,8 @@ export function createDynamicTrackSystem(
       reflectorMat.dispose();
       postGeo.dispose();
       postMat.dispose();
+      postOutlineGeo.dispose();
+      inkOutlineMat.dispose();
       treeGeo.dispose();
       treeMat.dispose();
     },

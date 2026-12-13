@@ -11,6 +11,14 @@ export interface ChassisState {
   rearCompression: number; // 0 .. 1
   forkCompressionMm: number; // 0..130mm live fork travel
   leanAngleDeg: number; // -46 (left) .. +46 (right)
+  steerHoldSec: number; // Hold duration for exponential ease-in micro-trim
+  lastSteerSign: number; // -1 | 0 | +1
+  counterSteerFlickTimerSec: number; // 90ms physical counter-steer handlebar flick
+  counterSteerFlickSign: number;
+  handlebarSteerDeg: number; // Visual handlebar steering yaw (includes 90ms counter-steer flick)
+  filteredDriveForceN: number;
+  filteredBrakeForceN: number;
+  filteredNetAccelMps2: number;
   laneOffsetM: number; // -3.6 (left edge) .. +3.6 (right edge)
   roadCurvature: number;
   roadSectionLabel: string;
@@ -64,6 +72,7 @@ const GRAVITY = 9.81;
 const TIRE_MU = 1.08;
 const MAX_FORK_TRAVEL_MM = 130;
 const LOOP_OUT_ANGLE_DEG = 55;
+const COUNTER_STEER_FLICK_SEC = 0.09; // 90ms physical counter-steer flick
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -78,6 +87,14 @@ export function createInitialChassisState(): ChassisState {
     rearCompression: 0.38,
     forkCompressionMm: 44,
     leanAngleDeg: 0,
+    steerHoldSec: 0,
+    lastSteerSign: 0,
+    counterSteerFlickTimerSec: 0,
+    counterSteerFlickSign: 0,
+    handlebarSteerDeg: 0,
+    filteredDriveForceN: 0,
+    filteredBrakeForceN: 0,
+    filteredNetAccelMps2: 0,
     laneOffsetM: 0,
     roadCurvature: 0,
     roadSectionLabel: 'LAUNCH STRAIGHT',
@@ -130,13 +147,22 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
   const roadCurvature = routeSample.curvature;
   const gradeRad = Math.atan(roadGradePct / 100);
 
+  // First-order low-pass filter on drive/brake/accel transients for weighty, non-jumpy pitch & fork dive
+  const lpfAlpha = 1 - Math.exp(-dt * 14);
+  const filteredDriveForceN =
+    state.filteredDriveForceN + (input.driveForceN - state.filteredDriveForceN) * lpfAlpha;
+  const filteredBrakeForceN =
+    state.filteredBrakeForceN + (input.brakeForceN - state.filteredBrakeForceN) * lpfAlpha;
+  const filteredNetAccelMps2 =
+    state.filteredNetAccelMps2 + (input.netAccelMps2 - state.filteredNetAccelMps2) * lpfAlpha;
+
   const weightN = massKg * GRAVITY;
   const normalTotalN = weightN * Math.cos(gradeRad);
   const staticFrontN = normalTotalN * staticFrontRatio;
   const staticRearN = normalTotalN * (1 - staticFrontRatio);
 
   // Longitudinal load transfer: ΔW = (F_net * cgHeightM) / wheelbaseM
-  const netLongitudinalForceN = massKg * input.netAccelMps2;
+  const netLongitudinalForceN = massKg * filteredNetAccelMps2;
   const loadTransferN = (netLongitudinalForceN * cgHeightM) / wheelbaseM;
 
   const frontLoadN = Math.max(0, staticFrontN - loadTransferN);
@@ -144,9 +170,9 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
 
   const maxRearGripN = TIRE_MU * Math.max(200, rearLoadN);
   const rearWheelSpinning =
-    input.driveForceN > maxRearGripN && input.throttle > 0.45 && input.gearIndex >= 1;
+    filteredDriveForceN > maxRearGripN && input.throttle > 0.45 && input.gearIndex >= 1;
   const strongEngineBrakeBackForce =
-    input.driveForceN < -maxRearGripN * 0.72 || input.slipperClutchActive;
+    filteredDriveForceN < -maxRearGripN * 0.72 || input.slipperClutchActive;
   const rearWheelHop =
     strongEngineBrakeBackForce &&
     Math.abs(input.speedMps) > 3.5 &&
@@ -160,12 +186,12 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
 
   const liftExcessN = Math.max(0, loadTransferN - staticFrontN * 0.68);
   const wheelieDriveTorque =
-    input.gearIndex >= 1 && input.gearIndex <= 3 && input.driveForceN > 0 && input.speedMps > 0.3
+    input.gearIndex >= 1 && input.gearIndex <= 3 && filteredDriveForceN > 0 && input.speedMps > 0.3
       ? (liftExcessN / Math.max(1, staticFrontN)) * 220
       : 0;
 
   const brakeDiveTorque =
-    (input.brakeForceN / weightN) * 65 +
+    (filteredBrakeForceN / weightN) * 65 +
     (input.engineBrakingTorqueNm > 1 && input.overallRatio > 0
       ? Math.min(28, (input.engineBrakingTorqueNm * input.overallRatio) / 95)
       : 0);
@@ -195,8 +221,8 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
       -8.5,
       5.0,
     );
-    const springK = 58;
-    const dampC = 11.5;
+    const springK = 56;
+    const dampC = 12.2;
     const pitchAccel =
       (targetGroundedPitchDeg - pitchAngleDeg) * springK - pitchRateDegPerSec * dampC;
     pitchRateDegPerSec += pitchAccel * dt;
@@ -223,31 +249,86 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
   );
 
   const frontCompression =
-    state.frontCompression + (targetFrontComp - state.frontCompression) * clamp(dt * 14, 0, 1);
+    state.frontCompression + (targetFrontComp - state.frontCompression) * clamp(dt * 12, 0, 1);
   const rearCompression =
-    state.rearCompression + (targetRearComp - state.rearCompression) * clamp(dt * 14, 0, 1);
+    state.rearCompression + (targetRearComp - state.rearCompression) * clamp(dt * 12, 0, 1);
   const forkCompressionMm = frontCompression * MAX_FORK_TRAVEL_MM;
 
-  // Counter-steering Lean Angle (-46°..+46°) & Centrifugal Curve Drift
+  // =========================================================================
+  // Buttery Non-Linear Ease-In Steering, Speed-Damped Roll & 90ms Counter-Steer Flick
+  // =========================================================================
   const speedKph = Math.max(0, input.speedMps * 3.6);
-  const maxSafeLeanDeg = clamp(4 + (speedKph / 55) * 42, 4, 46);
-  const targetLeanDeg = clamp(input.steerInput, -1, 1) * maxSafeLeanDeg;
-  const leanRate = 8.5;
-  const leanAngleDeg =
-    state.leanAngleDeg + (targetLeanDeg - state.leanAngleDeg) * clamp(dt * leanRate, 0, 1);
+  const steerMag = Math.abs(input.steerInput);
+  const steerSign = steerMag > 0.03 ? Math.sign(input.steerInput) : 0;
 
-  // Lateral steering velocity from lean vs outward centrifugal drift in curves
+  let steerHoldSec = state.steerHoldSec;
+  let counterSteerFlickTimerSec = Math.max(0, state.counterSteerFlickTimerSec - dt);
+  let counterSteerFlickSign = state.counterSteerFlickSign;
+
+  if (steerSign !== 0) {
+    if (steerSign !== state.lastSteerSign) {
+      steerHoldSec = dt;
+      // Trigger 90ms physical counter-steer flick in opposite direction on turn initiation above 18 km/h
+      if (speedKph > 18) {
+        counterSteerFlickTimerSec = COUNTER_STEER_FLICK_SEC;
+        counterSteerFlickSign = -steerSign;
+      }
+    } else {
+      steerHoldSec = Math.min(1.5, steerHoldSec + dt);
+    }
+  } else {
+    steerHoldSec = 0;
+  }
+
+  // Exponential ease-in curve: 0..180ms gives fine 1°..4° lane-trim micro-adjustments
+  const easeInFactor =
+    steerSign === 0
+      ? 0
+      : steerHoldSec < 0.18
+        ? 0.08 + 0.92 * Math.pow(steerHoldSec / 0.18, 2.35)
+        : 1.0;
+
+  // Speed-damped max roll rate: ~120°/s below 40 km/h -> ~54°/s above 140 km/h
+  const speedDampT = clamp((speedKph - 40) / 100, 0, 1);
+  const maxRollRateDegPerSec = 120 - speedDampT * 66;
+  const selfCenterRateDegPerSec = 130;
+
+  const maxSafeLeanDeg = clamp(4 + (speedKph / 55) * 42, 4, 46);
+  let leanAngleDeg = state.leanAngleDeg;
+
+  if (steerSign !== 0) {
+    const targetLean = clamp(input.steerInput, -1, 1) * maxSafeLeanDeg;
+    const stepDeg = maxRollRateDegPerSec * easeInFactor * dt;
+    const diff = targetLean - leanAngleDeg;
+    leanAngleDeg += Math.sign(diff) * Math.min(Math.abs(diff), stepDeg);
+  } else {
+    // Smooth gyroscopic self-centering at 130°/s
+    const stepDeg = selfCenterRateDegPerSec * dt;
+    if (Math.abs(leanAngleDeg) <= stepDeg) {
+      leanAngleDeg = 0;
+    } else {
+      leanAngleDeg -= Math.sign(leanAngleDeg) * stepDeg;
+    }
+  }
+
+  // Visual handlebar yaw: 90ms counter-steer flick opposite to turn, then settles into lean
+  const flickWave =
+    counterSteerFlickTimerSec > 0
+      ? Math.sin((counterSteerFlickTimerSec / COUNTER_STEER_FLICK_SEC) * Math.PI) *
+        counterSteerFlickSign *
+        7.5
+      : 0;
+  const targetBarDeg = leanAngleDeg * 0.22 + flickWave;
+  const handlebarSteerDeg =
+    state.handlebarSteerDeg + (targetBarDeg - state.handlebarSteerDeg) * clamp(dt * 24, 0, 1);
+
   const leanRad = (leanAngleDeg * Math.PI) / 180;
   const steerLateralMps =
     speedKph > 2 ? Math.tan(leanRad) * Math.min(5.2, input.speedMps * 0.32) : 0;
-  // Positive roadCurvature (right turn) pushes bike outward to the left (-laneOffsetM)
   const centrifugalDriftMps =
     -roadCurvature * Math.pow(Math.max(0, input.speedMps), 1.65) * 0.038;
-  // Gentle self-centering on straightaways when rider isn't steering
   const gentleCenterPull =
-    Math.abs(input.steerInput) < 0.05 && Math.abs(roadCurvature) < 0.04
-      ? -state.laneOffsetM * 0.35
-      : 0;
+    steerSign === 0 && Math.abs(roadCurvature) < 0.04 ? -state.laneOffsetM * 0.35 : 0;
 
   const laneOffsetM = clamp(
     state.laneOffsetM + (steerLateralMps + centrifugalDriftMps + gentleCenterPull) * dt,
@@ -260,7 +341,6 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
   const wheelAngleRad =
     (state.wheelAngleRad + ((input.speedMps * spinBonus) / tireRadiusM) * dt) % (Math.PI * 2);
 
-  // Automatic 0-60 & 0-100 km/h Drag Sprint Timer
   let sprintActive = state.sprintActive;
   let sprintArmed = state.sprintArmed;
   let sprintElapsedSec = state.sprintElapsedSec;
@@ -298,6 +378,14 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
       rearCompression,
       forkCompressionMm,
       leanAngleDeg,
+      steerHoldSec,
+      lastSteerSign: steerSign,
+      counterSteerFlickTimerSec,
+      counterSteerFlickSign,
+      handlebarSteerDeg,
+      filteredDriveForceN,
+      filteredBrakeForceN,
+      filteredNetAccelMps2,
       laneOffsetM,
       roadCurvature,
       roadSectionLabel: routeSample.sectionLabel,

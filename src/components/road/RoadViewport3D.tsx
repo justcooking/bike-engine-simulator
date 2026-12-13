@@ -15,7 +15,7 @@ import type { RoadCameraMode, RoadRouteId } from '../../data/routes';
 import type { ChassisState } from '../../physics/chassis';
 import type { EngineRunState } from '../../physics/drivetrain';
 import { createProceduralTextureLibrary } from '../../graphics/proceduralTextures';
-import { createTftDashTexture } from '../../graphics/tftDashTexture';
+import { createBikeConsoleRenderer } from '../../graphics/bikeConsoleRenderer';
 import { createDynamicTrackSystem } from '../../graphics/trackBuilder';
 import type { WeatherPreset } from '../../graphics/trackBuilder';
 import type { ExhaustFlameState } from '../EngineCadCanvas';
@@ -63,14 +63,39 @@ function getBikeTankColorHex(presetId: string): number {
     case 'ronin-225-single':
       return 0x475569; // TVS Matte Slate Grey
     case 'duke-390-single':
-      return 0xf97316; // KTM Racing Orange
+      return 0xff6600; // KTM Racing Orange
     case 'interceptor-650-twin':
       return 0x0d9488; // RE Chrome / Teal
     case 'z900-inline4':
-      return 0x16a34a; // Kawasaki Sugomi Green
+      return 0x65d126; // Kawasaki Sugomi Lime
     default:
       return 0xf59e0b;
   }
+}
+
+function create4StepToonGradient(): THREE.DataTexture {
+  const data = new Uint8Array([
+    72, 72, 72, 255,
+    138, 138, 138, 255,
+    205, 205, 205, 255,
+    255, 255, 255, 255,
+  ]);
+  const tex = new THREE.DataTexture(data, 4, 1, THREE.RGBAFormat);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function addInkOutline(
+  mesh: THREE.Mesh,
+  outlineMat: THREE.Material,
+  scaleFactor = 1.07,
+): void {
+  const hull = new THREE.Mesh(mesh.geometry, outlineMat);
+  hull.scale.setScalar(scaleFactor);
+  mesh.add(hull);
 }
 
 export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
@@ -86,6 +111,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
   liveRefs,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const speedFxCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const warningBannerRef = useRef<HTMLDivElement | null>(null);
 
   const configRef = useRef({
@@ -139,18 +165,21 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       powerPreference: 'high-performance',
       alpha: false,
     });
-    const maxDpr = configRef.current.graphicsQuality === 'ultra' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    const maxDpr =
+      configRef.current.graphicsQuality === 'ultra'
+        ? Math.min(window.devicePixelRatio || 1, 2)
+        : 1;
     renderer.setPixelRatio(maxDpr);
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = configRef.current.graphicsQuality === 'ultra';
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.18;
     renderer.domElement.className = 'road-sim-canvas';
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // 2. Scene, Fog & Dynamic Lighting Rig
+    // 2. Scene, Fog & Stylized Lighting Rig
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0b1021);
     const fog = new THREE.FogExp2(0x161d2c, 0.0085);
@@ -158,10 +187,10 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
     const camera = new THREE.PerspectiveCamera(62, width / height, 0.06, 420);
 
-    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.85);
+    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.95);
     scene.add(hemiLight);
 
-    const sunLight = new THREE.DirectionalLight(0xffcf99, 2.35);
+    const sunLight = new THREE.DirectionalLight(0xffcf99, 2.45);
     sunLight.position.set(28, 36, -52);
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.set(1024, 1024);
@@ -173,52 +202,53 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     sunLight.shadow.camera.bottom = -22;
     scene.add(sunLight);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.72);
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.85);
     rimLight.position.set(-22, 12, 20);
     scene.add(rimLight);
 
-    // 3. Procedural PBR Textures, TFT Dash & Continuous 3D Spline Track
+    // 3. Procedural Textures, 4-Step Toon Gradient, Per-Bike Console Renderer & 3D Track
     const textures = createProceduralTextureLibrary(renderer);
-    const tftDash = createTftDashTexture();
+    const toonGrad = create4StepToonGradient();
+    const consoleRenderer = createBikeConsoleRenderer();
     const track = createDynamicTrackSystem(textures);
     scene.add(track.group);
 
-    // 4. Shared PBR Materials
-    const cncMetalMat = new THREE.MeshStandardMaterial({
+    // 4. Cel-Shaded Toon Materials + Dark-Ink BackSide Outline Material
+    const inkOutlineMat = new THREE.MeshBasicMaterial({
+      color: 0x09090b,
+      side: THREE.BackSide,
+    });
+
+    const chromeToonMat = new THREE.MeshToonMaterial({
+      color: 0xe2e8f0,
+      gradientMap: toonGrad,
+    });
+
+    const cncMetalToonMat = new THREE.MeshToonMaterial({
       map: textures.brushedMetal.albedoMap,
-      roughnessMap: textures.brushedMetal.roughnessMap,
-      bumpMap: textures.brushedMetal.bumpMap,
-      bumpScale: 0.014,
       color: 0xd1d8e2,
-      roughness: 0.25,
-      metalness: 0.85,
+      gradientMap: toonGrad,
     });
 
-    const darkAnodizedMat = new THREE.MeshStandardMaterial({
-      color: 0x1a2232,
-      roughness: 0.34,
-      metalness: 0.82,
+    const darkAnodizedToonMat = new THREE.MeshToonMaterial({
+      color: 0x1e293b,
+      gradientMap: toonGrad,
     });
 
-    const carbonMat = new THREE.MeshStandardMaterial({
+    const carbonToonMat = new THREE.MeshToonMaterial({
       map: textures.carbon.albedoMap,
-      roughnessMap: textures.carbon.roughnessMap,
-      bumpMap: textures.carbon.bumpMap,
-      bumpScale: 0.012,
-      roughness: 0.35,
-      metalness: 0.28,
+      color: 0x334155,
+      gradientMap: toonGrad,
     });
 
-    const tireMat = new THREE.MeshStandardMaterial({
-      color: 0x10141c,
-      roughness: 0.86,
-      metalness: 0.05,
+    const tireToonMat = new THREE.MeshToonMaterial({
+      color: 0x141923,
+      gradientMap: toonGrad,
     });
 
-    const tankPaintMat = new THREE.MeshStandardMaterial({
+    const tankPaintToonMat = new THREE.MeshToonMaterial({
       color: getBikeTankColorHex(configRef.current.preset.id),
-      roughness: 0.22,
-      metalness: 0.52,
+      gradientMap: toonGrad,
     });
 
     const brakeDiscMat = new THREE.MeshStandardMaterial({
@@ -229,14 +259,22 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       metalness: 0.88,
     });
 
-    const exhaustCanisterMat = new THREE.MeshStandardMaterial({
+    const exhaustCanisterMat = new THREE.MeshToonMaterial({
       map: textures.brushedMetal.albedoMap,
-      roughnessMap: textures.brushedMetal.roughnessMap,
       color: 0xd4dbe5,
       emissive: 0xf97316,
       emissiveIntensity: 0,
-      roughness: 0.28,
-      metalness: 0.86,
+      gradientMap: toonGrad,
+    });
+
+    const ktmVisorMat = new THREE.MeshToonMaterial({
+      color: 0xff6600,
+      gradientMap: toonGrad,
+    });
+
+    const sugomiCoverMat = new THREE.MeshToonMaterial({
+      color: 0x18222e,
+      gradientMap: toonGrad,
     });
 
     // 5. 3D Articulated Motorcycle Rig
@@ -249,7 +287,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const bikePitchGroup = new THREE.Group();
     bikeLeanGroup.add(bikePitchGroup);
 
-    // Bike LED Projector Headlight (SpotLight + Target)
     const headlightSpot = new THREE.SpotLight(0xeef6ff, 1.5, 110, Math.PI / 5.2, 0.45, 1.2);
     headlightSpot.position.set(0, 0.9, -1.25);
     const headlightTarget = new THREE.Object3D();
@@ -257,7 +294,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     bikePitchGroup.add(headlightSpot, headlightTarget);
     headlightSpot.target = headlightTarget;
 
-    // --- EXTERIOR 3D NAKED MOTORCYCLE (Visible in Cam 2 Chase & Cam 3 Exhaust Action) ---
+    // --- EXTERIOR 3D CEL-SHADED NAKED MOTORCYCLE (Cam 2 Chase & Cam 3 Exhaust Action) ---
     const exteriorGroup = new THREE.Group();
     bikePitchGroup.add(exteriorGroup);
 
@@ -270,9 +307,10 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
     const rearWheelGroup = new THREE.Group();
     rearWheelGroup.position.set(0, wheelRadius, 0);
-    const rearTire = new THREE.Mesh(wheelGeo, tireMat);
+    const rearTire = new THREE.Mesh(wheelGeo, tireToonMat);
     rearTire.rotation.y = Math.PI / 2;
-    const rearRim = new THREE.Mesh(rimGeo, cncMetalMat);
+    addInkOutline(rearTire, inkOutlineMat, 1.05);
+    const rearRim = new THREE.Mesh(rimGeo, cncMetalToonMat);
     const rearDisc = new THREE.Mesh(discGeo, brakeDiscMat);
     rearDisc.position.set(0.06, 0, 0);
     rearWheelGroup.add(rearTire, rearRim, rearDisc);
@@ -280,9 +318,10 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
     const frontWheelGroup = new THREE.Group();
     frontWheelGroup.position.set(0, wheelRadius, -1.42);
-    const frontTire = new THREE.Mesh(wheelGeo, tireMat);
+    const frontTire = new THREE.Mesh(wheelGeo, tireToonMat);
     frontTire.rotation.y = Math.PI / 2;
-    const frontRim = new THREE.Mesh(rimGeo, cncMetalMat);
+    addInkOutline(frontTire, inkOutlineMat, 1.05);
+    const frontRim = new THREE.Mesh(rimGeo, cncMetalToonMat);
     const frontDisc = new THREE.Mesh(discGeo, brakeDiscMat);
     frontDisc.position.set(-0.06, 0, 0);
     frontWheelGroup.add(frontTire, frontRim, frontDisc);
@@ -291,31 +330,29 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const chassisBody = new THREE.Group();
     exteriorGroup.add(chassisBody);
 
-    // Engine crankcase + cylinder fins
-    const engineBlock = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.38, 0.48), darkAnodizedMat);
+    const engineBlock = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.38, 0.48), darkAnodizedToonMat);
     engineBlock.position.set(0, 0.48, -0.68);
-    engineBlock.castShadow = true;
+    addInkOutline(engineBlock, inkOutlineMat, 1.05);
     chassisBody.add(engineBlock);
 
-    // Tubular Trellis Frame rails (left & right)
-    const frameTubeGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.86, 10);
-    const leftTrellis = new THREE.Mesh(frameTubeGeo, tankPaintMat);
+    const frameTubeGeo = new THREE.CylinderGeometry(0.019, 0.019, 0.86, 10);
+    const leftTrellis = new THREE.Mesh(frameTubeGeo, tankPaintToonMat);
     leftTrellis.position.set(-0.15, 0.68, -0.82);
     leftTrellis.rotation.x = 1.18;
-    const rightTrellis = new THREE.Mesh(frameTubeGeo, tankPaintMat);
+    const rightTrellis = new THREE.Mesh(frameTubeGeo, tankPaintToonMat);
     rightTrellis.position.set(0.15, 0.68, -0.82);
     rightTrellis.rotation.x = 1.18;
     chassisBody.add(leftTrellis, rightTrellis);
 
-    // Sculpted Fuel Tank
-    const tankMesh = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.24, 0.56), tankPaintMat);
+    const tankMesh = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.24, 0.56), tankPaintToonMat);
     tankMesh.position.set(0, 0.86, -0.82);
     tankMesh.rotation.x = 0.14;
-    tankMesh.castShadow = true;
+    addInkOutline(tankMesh, inkOutlineMat, 1.05);
     chassisBody.add(tankMesh);
 
-    const seatMesh = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.52), tireMat);
+    const seatMesh = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.52), tireToonMat);
     seatMesh.position.set(0, 0.78, -0.34);
+    addInkOutline(seatMesh, inkOutlineMat, 1.05);
     chassisBody.add(seatMesh);
 
     const tailLightMat = new THREE.MeshStandardMaterial({
@@ -338,51 +375,52 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     headlight.position.set(0, 0.86, -1.26);
     chassisBody.add(headlight);
 
-    // Telescopic Front Forks
     const forkGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.8, 12);
-    const leftFork = new THREE.Mesh(forkGeo, cncMetalMat);
+    const leftFork = new THREE.Mesh(forkGeo, cncMetalToonMat);
     leftFork.position.set(-0.12, 0.64, -1.28);
     leftFork.rotation.x = 0.38;
-    const rightFork = new THREE.Mesh(forkGeo, cncMetalMat);
+    addInkOutline(leftFork, inkOutlineMat, 1.12);
+    const rightFork = new THREE.Mesh(forkGeo, cncMetalToonMat);
     rightFork.position.set(0.12, 0.64, -1.28);
     rightFork.rotation.x = 0.38;
+    addInkOutline(rightFork, inkOutlineMat, 1.12);
     chassisBody.add(leftFork, rightFork);
 
-    // Rear Swingarm + Mono-Shock Coil Spring + Drive Chain
-    const swingarm = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.06, 0.62), cncMetalMat);
+    const swingarm = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.06, 0.62), cncMetalToonMat);
     swingarm.position.set(0, 0.36, -0.28);
+    addInkOutline(swingarm, inkOutlineMat, 1.06);
     chassisBody.add(swingarm);
 
-    const monoShock = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.036, 0.036, 0.32, 12),
-      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35, metalness: 0.55 }),
-    );
+    const monoShockMat = new THREE.MeshToonMaterial({ color: 0xf59e0b, gradientMap: toonGrad });
+    const monoShock = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.32, 12), monoShockMat);
     monoShock.position.set(0, 0.54, -0.34);
     monoShock.rotation.x = -0.45;
     chassisBody.add(monoShock);
 
-    const chainStrip = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.04, 0.62), darkAnodizedMat);
+    const chainStrip = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.04, 0.62), darkAnodizedToonMat);
     chainStrip.position.set(-0.145, 0.35, -0.3);
     chassisBody.add(chainStrip);
 
-    // Minimalist 3D Rider
-    const riderTorso = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.46, 0.2), darkAnodizedMat);
+    const riderTorso = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.46, 0.2), darkAnodizedToonMat);
     riderTorso.position.set(0, 1.08, -0.44);
     riderTorso.rotation.x = -0.35;
-    const riderHelmet = new THREE.Mesh(new THREE.SphereGeometry(0.135, 16, 16), carbonMat);
+    addInkOutline(riderTorso, inkOutlineMat, 1.06);
+    const riderHelmet = new THREE.Mesh(new THREE.SphereGeometry(0.135, 16, 16), carbonToonMat);
     riderHelmet.position.set(0, 1.38, -0.58);
+    addInkOutline(riderHelmet, inkOutlineMat, 1.06);
     chassisBody.add(riderTorso, riderHelmet);
 
-    // Swappable 3D Exhaust Muffler + Volumetric Blue/Orange Flame Cone + PointLight
+    // Cel-Shaded Swappable Exhaust Canister + Layered Volumetric Blue/Orange Flame Cones
     const exhaustGroup = new THREE.Group();
     exhaustGroup.position.set(0.22, 0.42, -0.22);
     chassisBody.add(exhaustGroup);
 
     const exhaustCanister = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.052, 0.06, 0.56, 6), // Hex profile works great for Akrapovič & rounds via smooth shading
+      new THREE.CylinderGeometry(0.052, 0.06, 0.56, 6),
       exhaustCanisterMat,
     );
     exhaustCanister.rotation.x = Math.PI / 2 - 0.2;
+    addInkOutline(exhaustCanister, inkOutlineMat, 1.08);
     exhaustGroup.add(exhaustCanister);
 
     const flameOuterMat = new THREE.MeshBasicMaterial({
@@ -399,85 +437,98 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const flameOuter = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.64, 12), flameOuterMat);
+    const flameOuter = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.68, 12), flameOuterMat);
     flameOuter.rotation.x = Math.PI / 2 - 0.2;
-    flameOuter.position.set(0, 0.08, 0.52);
-    const flameCore = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.42, 10), flameCoreMat);
+    flameOuter.position.set(0, 0.08, 0.54);
+    const flameCore = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.46, 10), flameCoreMat);
     flameCore.rotation.x = Math.PI / 2 - 0.2;
-    flameCore.position.set(0, 0.07, 0.44);
+    flameCore.position.set(0, 0.07, 0.45);
     exhaustGroup.add(flameOuter, flameCore);
 
-    const flameLight = new THREE.PointLight(0xf97316, 0, 7.5);
+    const flameLight = new THREE.PointLight(0xf97316, 0, 8.0);
     flameLight.position.set(0, 0.1, 0.48);
     exhaustGroup.add(flameLight);
 
-    // --- FIRST-PERSON 3D SCULPTED HANDLEBAR & COCKPIT RIG (Camera 1 POV) ---
+    // =========================================================================
+    // FIRST-PERSON 3D CEL-SHADED HANDLEBAR & MORPHING PER-BIKE CONSOLE RIG
+    // =========================================================================
     const povCockpitGroup = new THREE.Group();
     povCockpitGroup.position.set(0, 1.0, -1.04);
     bikePitchGroup.add(povCockpitGroup);
 
-    // Sculpted Fuel Tank Crown visible at bottom of POV
+    // Sculpted Fuel Tank Crown
     const povTankCrown = new THREE.Mesh(
       new THREE.CylinderGeometry(0.18, 0.24, 0.42, 18, 1, false, 0, Math.PI),
-      tankPaintMat,
+      tankPaintToonMat,
     );
     povTankCrown.rotation.z = Math.PI / 2;
     povTankCrown.rotation.y = Math.PI / 2;
     povTankCrown.position.set(0, -0.18, 0.22);
+    addInkOutline(povTankCrown, inkOutlineMat, 1.04);
     povCockpitGroup.add(povTankCrown);
 
-    // CNC Anodized Triple-Clamp & Risers
-    const tripleClamp = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.038, 0.11), cncMetalMat);
+    // CNC Triple-Clamp & Fork Caps
+    const tripleClamp = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.038, 0.11), cncMetalToonMat);
+    addInkOutline(tripleClamp, inkOutlineMat, 1.06);
     povCockpitGroup.add(tripleClamp);
 
     const forkCapGeo = new THREE.CylinderGeometry(0.027, 0.027, 0.028, 16);
-    const leftForkCap = new THREE.Mesh(forkCapGeo, tankPaintMat);
+    const leftForkCap = new THREE.Mesh(forkCapGeo, tankPaintToonMat);
     leftForkCap.position.set(-0.125, 0.024, 0);
-    const rightForkCap = new THREE.Mesh(forkCapGeo, tankPaintMat);
+    addInkOutline(leftForkCap, inkOutlineMat, 1.1);
+    const rightForkCap = new THREE.Mesh(forkCapGeo, tankPaintToonMat);
     rightForkCap.position.set(0.125, 0.024, 0);
+    addInkOutline(rightForkCap, inkOutlineMat, 1.1);
     povCockpitGroup.add(leftForkCap, rightForkCap);
 
-    // Tapered Fat-Bar Handlebars
+    // Tapered Fat-Bar Handlebars with Ink Outlines
     const handlebarCenter = new THREE.Mesh(
       new THREE.CylinderGeometry(0.017, 0.017, 0.24, 14),
-      darkAnodizedMat,
+      darkAnodizedToonMat,
     );
     handlebarCenter.rotation.z = Math.PI / 2;
     handlebarCenter.position.set(0, 0.035, 0.03);
+    addInkOutline(handlebarCenter, inkOutlineMat, 1.12);
+
     const leftBar = new THREE.Mesh(
       new THREE.CylinderGeometry(0.013, 0.016, 0.32, 14),
-      darkAnodizedMat,
+      darkAnodizedToonMat,
     );
     leftBar.rotation.z = Math.PI / 2 + 0.08;
     leftBar.rotation.y = 0.12;
     leftBar.position.set(-0.24, 0.022, 0.048);
+    addInkOutline(leftBar, inkOutlineMat, 1.12);
+
     const rightBar = new THREE.Mesh(
       new THREE.CylinderGeometry(0.016, 0.013, 0.32, 14),
-      darkAnodizedMat,
+      darkAnodizedToonMat,
     );
     rightBar.rotation.z = Math.PI / 2 - 0.08;
     rightBar.rotation.y = -0.12;
     rightBar.position.set(0.24, 0.022, 0.048);
+    addInkOutline(rightBar, inkOutlineMat, 1.12);
     povCockpitGroup.add(handlebarCenter, leftBar, rightBar);
 
-    // Left Grip + Articulated Aluminum Clutch Lever
+    // Grips & Articulated Levers
     const gripGeo = new THREE.CylinderGeometry(0.021, 0.021, 0.16, 14);
     gripGeo.rotateZ(Math.PI / 2);
-    const leftGrip = new THREE.Mesh(gripGeo, tireMat);
+    const leftGrip = new THREE.Mesh(gripGeo, tireToonMat);
     leftGrip.position.set(-0.32, 0.018, 0.056);
+    addInkOutline(leftGrip, inkOutlineMat, 1.09);
     povCockpitGroup.add(leftGrip);
 
     const clutchLeverPivot = new THREE.Group();
     clutchLeverPivot.position.set(-0.22, 0.024, 0.015);
-    const clutchLeverMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.012, 0.016), cncMetalMat);
+    const clutchLeverMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.012, 0.016), cncMetalToonMat);
     clutchLeverMesh.position.set(-0.08, 0, -0.032);
+    addInkOutline(clutchLeverMesh, inkOutlineMat, 1.15);
     clutchLeverPivot.add(clutchLeverMesh);
     povCockpitGroup.add(clutchLeverPivot);
 
-    // Right Twist-Grip Throttle Sleeve (rotates 0°–68° with W) + Illuminated Cruise Lock Ring
     const throttleGripGroup = new THREE.Group();
     throttleGripGroup.position.set(0.32, 0.018, 0.056);
-    const rightGrip = new THREE.Mesh(gripGeo, tireMat);
+    const rightGrip = new THREE.Mesh(gripGeo, tireToonMat);
+    addInkOutline(rightGrip, inkOutlineMat, 1.09);
     const gripIndexMat = new THREE.MeshStandardMaterial({
       color: 0x10b981,
       emissive: 0x10b981,
@@ -502,64 +553,147 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     cruiseLockRing.visible = false;
     povCockpitGroup.add(cruiseLockRing);
 
-    // Right Front Brake Lever + Translucent Amber Brake Fluid Reservoir Cup
     const brakeLeverPivot = new THREE.Group();
     brakeLeverPivot.position.set(0.22, 0.024, 0.015);
-    const brakeLeverMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.012, 0.016), cncMetalMat);
+    const brakeLeverMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.012, 0.016), cncMetalToonMat);
     brakeLeverMesh.position.set(0.08, 0, -0.032);
+    addInkOutline(brakeLeverMesh, inkOutlineMat, 1.15);
     brakeLeverPivot.add(brakeLeverMesh);
     povCockpitGroup.add(brakeLeverPivot);
 
     const fluidCupMat = new THREE.MeshStandardMaterial({
       color: 0xf59e0b,
       transparent: true,
-      opacity: 0.7,
+      opacity: 0.72,
       roughness: 0.14,
       metalness: 0.1,
     });
     const fluidCup = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.02, 0.044, 14), fluidCupMat);
     fluidCup.position.set(0.185, 0.072, -0.01);
-    const fluidCap = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.01, 14), darkAnodizedMat);
+    const fluidCap = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.01, 14), darkAnodizedToonMat);
     fluidCap.position.set(0.185, 0.096, -0.01);
     povCockpitGroup.add(fluidCup, fluidCap);
 
     // Bar-End Mirrors
     const mirrorGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.014, 18);
     mirrorGeo.rotateX(Math.PI / 2);
-    const leftMirror = new THREE.Mesh(mirrorGeo, carbonMat);
+    const leftMirror = new THREE.Mesh(mirrorGeo, carbonToonMat);
     leftMirror.position.set(-0.44, 0.105, 0.035);
-    const rightMirror = new THREE.Mesh(mirrorGeo, carbonMat);
+    addInkOutline(leftMirror, inkOutlineMat, 1.09);
+    const rightMirror = new THREE.Mesh(mirrorGeo, carbonToonMat);
     rightMirror.position.set(0.44, 0.105, 0.035);
+    addInkOutline(rightMirror, inkOutlineMat, 1.09);
     povCockpitGroup.add(leftMirror, rightMirror);
 
-    // Emissive 3D Glass TFT Screen + Dedicated 6-LED Crimson Shift-Light Array
-    const tftHousing = new THREE.Mesh(new THREE.BoxGeometry(0.245, 0.132, 0.022), carbonMat);
-    tftHousing.position.set(0, 0.128, -0.058);
-    tftHousing.rotation.x = -0.34;
-    povCockpitGroup.add(tftHousing);
-
-    const tftScreenMat = new THREE.MeshBasicMaterial({
-      map: tftDash.texture,
+    // --- 5 DYNAMIC PER-BIKE 3D INSTRUMENT HOUSINGS ---
+    const roundPrimaryScreenMat = new THREE.MeshBasicMaterial({
+      map: consoleRenderer.roundPrimaryTexture,
       toneMapped: false,
     });
-    const tftScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.224, 0.114), tftScreenMat);
-    tftScreen.position.set(0, 0.128, -0.046);
-    tftScreen.rotation.x = -0.34;
-    povCockpitGroup.add(tftScreen);
+    const roundSecondaryScreenMat = new THREE.MeshBasicMaterial({
+      map: consoleRenderer.roundSecondaryTexture,
+      toneMapped: false,
+    });
+    const rectTftScreenMat = new THREE.MeshBasicMaterial({
+      map: consoleRenderer.rectTftTexture,
+      toneMapped: false,
+    });
+
+    const roundCupGeo = new THREE.CylinderGeometry(0.072, 0.064, 0.046, 24);
+    roundCupGeo.rotateX(Math.PI / 2);
+    const roundFaceGeo = new THREE.CircleGeometry(0.066, 28);
+
+    // Housing 1: Honda CB350 — Centered Round Chrome-Ringed Gauge Cup
+    const cb350Housing = new THREE.Group();
+    cb350Housing.position.set(0, 0.132, -0.062);
+    cb350Housing.rotation.x = -0.34;
+    const cb350Cup = new THREE.Mesh(roundCupGeo, chromeToonMat);
+    addInkOutline(cb350Cup, inkOutlineMat, 1.08);
+    const cb350Face = new THREE.Mesh(roundFaceGeo, roundPrimaryScreenMat);
+    cb350Face.position.z = 0.025;
+    cb350Housing.add(cb350Cup, cb350Face);
+    povCockpitGroup.add(cb350Housing);
+
+    // Housing 2: TVS Ronin 225 — Left-Offset Asymmetric Round Matte-Black Scrambler Pod (x = -0.085m)
+    const roninHousing = new THREE.Group();
+    roninHousing.position.set(-0.085, 0.132, -0.056);
+    roninHousing.rotation.x = -0.34;
+    roninHousing.rotation.y = 0.1;
+    const roninCup = new THREE.Mesh(roundCupGeo, darkAnodizedToonMat);
+    addInkOutline(roninCup, inkOutlineMat, 1.08);
+    const roninFace = new THREE.Mesh(roundFaceGeo, roundPrimaryScreenMat);
+    roninFace.position.z = 0.025;
+    roninHousing.add(roninCup, roninFace);
+    povCockpitGroup.add(roninHousing);
+
+    // Housing 3: KTM 390 Duke Gen-3 — 5" Rectangular TFT Tablet + Orange Visor Cowl
+    const ktmHousing = new THREE.Group();
+    ktmHousing.position.set(0, 0.132, -0.06);
+    ktmHousing.rotation.x = -0.34;
+    const ktmBezel = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.138, 0.024), darkAnodizedToonMat);
+    addInkOutline(ktmBezel, inkOutlineMat, 1.06);
+    const ktmVisor = new THREE.Mesh(new THREE.BoxGeometry(0.275, 0.02, 0.048), ktmVisorMat);
+    ktmVisor.position.set(0, 0.074, -0.008);
+    addInkOutline(ktmVisor, inkOutlineMat, 1.07);
+    const ktmScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.238, 0.119), rectTftScreenMat);
+    ktmScreen.position.z = 0.014;
+    ktmHousing.add(ktmBezel, ktmVisor, ktmScreen);
+    povCockpitGroup.add(ktmHousing);
+
+    // Housing 4: RE Interceptor 650 — Twin-Pod Symmetrical Chrome Analog Clocks
+    const reTwinHousing = new THREE.Group();
+    reTwinHousing.position.set(0, 0.132, -0.062);
+    reTwinHousing.rotation.x = -0.34;
+
+    const reLeftPod = new THREE.Group();
+    reLeftPod.position.set(-0.076, 0, 0);
+    reLeftPod.rotation.y = 0.08;
+    const reLeftCup = new THREE.Mesh(roundCupGeo, chromeToonMat);
+    addInkOutline(reLeftCup, inkOutlineMat, 1.08);
+    const reLeftFace = new THREE.Mesh(roundFaceGeo, roundPrimaryScreenMat);
+    reLeftFace.position.z = 0.025;
+    reLeftPod.add(reLeftCup, reLeftFace);
+
+    const reRightPod = new THREE.Group();
+    reRightPod.position.set(0.076, 0, 0);
+    reRightPod.rotation.y = -0.08;
+    const reRightCup = new THREE.Mesh(roundCupGeo, chromeToonMat);
+    addInkOutline(reRightCup, inkOutlineMat, 1.08);
+    const reRightFace = new THREE.Mesh(roundFaceGeo, roundSecondaryScreenMat);
+    reRightFace.position.z = 0.025;
+    reRightPod.add(reRightCup, reRightFace);
+
+    reTwinHousing.add(reLeftPod, reRightPod);
+    povCockpitGroup.add(reTwinHousing);
+
+    // Housing 5: Kawasaki Z900 — 4.3" Sugomi TFT + Pointed Meter Cover + Top 6-LED Shift Bar
+    const z900Housing = new THREE.Group();
+    z900Housing.position.set(0, 0.128, -0.058);
+    z900Housing.rotation.x = -0.34;
+    const z900Bezel = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.126, 0.022), carbonToonMat);
+    addInkOutline(z900Bezel, inkOutlineMat, 1.06);
+    const sugomiCowl = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.08, 4), sugomiCoverMat);
+    sugomiCowl.rotation.y = Math.PI / 4;
+    sugomiCowl.position.set(0, 0.088, -0.012);
+    addInkOutline(sugomiCowl, inkOutlineMat, 1.06);
+    const z900Screen = new THREE.Mesh(new THREE.PlaneGeometry(0.214, 0.107), rectTftScreenMat);
+    z900Screen.position.z = 0.013;
+    z900Housing.add(z900Bezel, sugomiCowl, z900Screen);
 
     const shiftLedMats: THREE.MeshStandardMaterial[] = [];
     const shiftLedGeo = new THREE.SphereGeometry(0.0065, 8, 8);
     for (let i = 0; i < 6; i++) {
       const mat = new THREE.MeshStandardMaterial({
-        color: i >= 4 ? 0xef4444 : 0xf59e0b,
-        emissive: i >= 4 ? 0xef4444 : 0xf59e0b,
+        color: i >= 4 ? 0xef4444 : 0x65d126,
+        emissive: i >= 4 ? 0xef4444 : 0x65d126,
         emissiveIntensity: 0,
       });
       shiftLedMats.push(mat);
       const led = new THREE.Mesh(shiftLedGeo, mat);
-      led.position.set(-0.075 + i * 0.03, 0.194, -0.075);
-      povCockpitGroup.add(led);
+      led.position.set(-0.075 + i * 0.03, 0.068, 0.012);
+      z900Housing.add(led);
     }
+    povCockpitGroup.add(z900Housing);
 
     // 6. GPU InstancedMesh: Monsoon Wet Rain Streaks
     const rainGeo = new THREE.BoxGeometry(0.012, 0.65, 0.012);
@@ -581,7 +715,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       rainPos[i * 3 + 2] = -Math.random() * 34;
     }
 
-    // 7. GPU InstancedMesh: Rear Tire Slip Smoke Particles (Chase & Exhaust Cams)
+    // 7. GPU InstancedMesh: Rear Tire Slip Smoke Particles
     const smokeGeo = new THREE.IcosahedronGeometry(0.16, 1);
     const smokeMat = new THREE.MeshBasicMaterial({
       color: 0xcbd5e1,
@@ -597,21 +731,21 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const smokePos = new Float32Array(SMOKE_COUNT * 3);
     let smokeCursor = 0;
 
-    // 8. HDR Post-Processing Composer (Bloom + Vignette + Speed Chromatic Aberration)
+    // 8. HDR Post-Processing Composer (Selective Bloom + Vignette + Speed Chromatic Aberration)
     const composer = new EffectComposer(renderer, {
       frameBufferType: THREE.HalfFloatType,
     });
     const renderPass = new RenderPass(scene, camera);
     const bloomEffect = new BloomEffect({
-      intensity: 0.72,
-      luminanceThreshold: 0.7,
+      intensity: 0.68,
+      luminanceThreshold: 0.72,
       luminanceSmoothing: 0.24,
       mipmapBlur: true,
     });
     const vignetteEffect = new VignetteEffect({
       eskil: false,
       offset: 0.2,
-      darkness: 0.44,
+      darkness: 0.42,
     });
     const chromaOffset = new THREE.Vector2(0, 0);
     const chromaEffect = new ChromaticAberrationEffect({
@@ -630,10 +764,17 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       composer.setSize(w, h);
+      if (speedFxCanvasRef.current) {
+        speedFxCanvasRef.current.width = w;
+        speedFxCanvasRef.current.height = h;
+      }
     });
     resizeObserver.observe(container);
+    if (speedFxCanvasRef.current) {
+      speedFxCanvasRef.current.width = width;
+      speedFxCanvasRef.current.height = height;
+    }
 
-    // Spring-damped Chase Camera tracking state
     const chasePos = new THREE.Vector3(0, 1.35, 2.35);
     const dummy = new THREE.Object3D();
 
@@ -641,6 +782,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     let lastDashUpdateMs = 0;
     let lastFrameMs = performance.now();
     let lastExhaustId = '';
+    let lastPresetId = '';
     let lastWeather: WeatherPreset | null = null;
     let lastQuality: GraphicsQuality | null = null;
     const startTs = performance.now();
@@ -662,13 +804,23 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         manualInclinePct: manIncline,
       } = configRef.current;
 
-      // Apply Graphics Quality toggle dynamically
       if (lastQuality !== curQuality) {
         lastQuality = curQuality;
         const targetDpr = curQuality === 'ultra' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
         renderer.setPixelRatio(targetDpr);
         renderer.shadowMap.enabled = curQuality === 'ultra';
         sunLight.castShadow = curQuality === 'ultra';
+      }
+
+      // Morph 3D instrument housing whenever active bike preset changes
+      if (lastPresetId !== p.id) {
+        lastPresetId = p.id;
+        tankPaintToonMat.color.setHex(getBikeTankColorHex(p.id));
+        cb350Housing.visible = p.id === 'cb350-single';
+        roninHousing.visible = p.id === 'ronin-225-single';
+        ktmHousing.visible = p.id === 'duke-390-single';
+        reTwinHousing.visible = p.id === 'interceptor-650-twin';
+        z900Housing.visible = p.id === 'z900-inline4';
       }
 
       const curRpm = liveRefs.rpmRef.current;
@@ -690,7 +842,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const routeProfile = getRouteProfile(rId);
       const routeSample = getRouteSampleAtDistance(rId, ch.distanceM, manIncline);
 
-      // Apply Weather Lighting & Fog
       if (lastWeather !== curWeather) {
         lastWeather = curWeather;
         track.setWeather(curWeather);
@@ -700,9 +851,9 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         (scene.background as THREE.Color).setHex(0x03060c);
         fog.color.setHex(0x050912);
         fog.density = 0.0125;
-        sunLight.intensity = 0.22;
+        sunLight.intensity = 0.25;
         sunLight.color.setHex(0x64748b);
-        hemiLight.intensity = 0.24;
+        hemiLight.intensity = 0.28;
         headlightSpot.intensity = curHighBeam ? 48 : 26;
         headlightSpot.angle = curHighBeam ? Math.PI / 4.2 : Math.PI / 5.5;
         headlightSpot.distance = curHighBeam ? 155 : 95;
@@ -711,36 +862,30 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         (scene.background as THREE.Color).setHex(0x0b131d);
         fog.color.setHex(0x13202e);
         fog.density = 0.011;
-        sunLight.intensity = 1.05;
+        sunLight.intensity = 1.15;
         sunLight.color.setHex(0x93c5fd);
-        hemiLight.intensity = 0.65;
+        hemiLight.intensity = 0.72;
         headlightSpot.intensity = curHighBeam ? 28 : 14;
         headlightSpot.distance = curHighBeam ? 120 : 80;
         headlightTarget.position.z = curHighBeam ? -44 : -26;
       } else {
-        // Golden Dusk
         (scene.background as THREE.Color).set(routeProfile.skyTopColor);
         fog.color.set(routeProfile.skyBottomColor);
         fog.density = 0.008;
-        sunLight.intensity = 2.35;
+        sunLight.intensity = 2.45;
         sunLight.color.setHex(0xffcf99);
-        hemiLight.intensity = 0.88;
+        hemiLight.intensity = 0.95;
         headlightSpot.intensity = curHighBeam ? 18 : 6;
         headlightSpot.distance = 85;
         headlightTarget.position.z = -34;
       }
 
-      // Bike-specific tank paint color
-      tankPaintMat.color.setHex(getBikeTankColorHex(p.id));
-
-      // Update continuous 3D spline track
       track.update(ch.distanceM, rId, manIncline, tSec, curWeather);
 
-      // Update exhaust silhouette & material live
       if (lastExhaustId !== ex.id) {
         lastExhaustId = ex.id;
         if (ex.id === 'yoshimura-carbon') {
-          exhaustCanister.material = carbonMat;
+          exhaustCanister.material = carbonToonMat;
           exhaustCanister.scale.set(1.06, 0.94, 1.06);
         } else {
           exhaustCanister.material = exhaustCanisterMat;
@@ -760,12 +905,10 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
-      // Brake disc thermal glow under heavy [S] braking
       const targetDiscGlow = brakeHeld && Math.abs(curSpeedKph) > 15 ? 2.4 : 0;
       brakeDiscMat.emissiveIntensity +=
         (targetDiscGlow - brakeDiscMat.emissiveIntensity) * Math.min(1, dt * 6);
 
-      // High-RPM exhaust heat glow + volumetric overrun flame + point light flash
       const heatGlow = Math.max(0, Math.min(1, (curRpm - 4000) / 5500));
       exhaustCanisterMat.emissiveIntensity = heatGlow * 0.5;
 
@@ -774,15 +917,14 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         flameAgeMs >= 0 && flameAgeMs < 150
           ? Math.max(0, 1 - flameAgeMs / 150) * flame.intensity
           : 0;
-      flameOuterMat.opacity = flameFade * 0.9;
-      flameCoreMat.opacity = flameFade * 0.95;
+      flameOuterMat.opacity = flameFade * 0.92;
+      flameCoreMat.opacity = flameFade * 0.96;
       flameOuterMat.color.setHex(flame.isBlueFlame ? 0x38bdf8 : 0xf97316);
       flameOuter.scale.set(1 + flameFade * 0.45, 0.65 + flameFade * 1.15, 1 + flameFade * 0.45);
       flameCore.scale.set(1 + flameFade * 0.25, 0.65 + flameFade * 1.0, 1 + flameFade * 0.25);
       flameLight.color.setHex(flame.isBlueFlame ? 0x38bdf8 : 0xf97316);
       flameLight.intensity = flameFade * 9.5;
 
-      // Update bike rigid-body pose
       bikeRoot.position.set(ch.laneOffsetM, 0, 0);
       bikeLeanGroup.rotation.z = (-ch.leanAngleDeg * Math.PI) / 180;
       bikePitchGroup.rotation.x = (ch.pitchAngleDeg * Math.PI) / 180;
@@ -811,15 +953,14 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       }
 
       povCockpitGroup.position.set(vibX, 1.0 - forkDropM * 0.55 + vibY, -1.04);
-      povCockpitGroup.rotation.y = (-ch.leanAngleDeg * 0.09 * Math.PI) / 180;
+      // Includes physical 90ms counter-steer handlebar flick from chassis.ts!
+      povCockpitGroup.rotation.y = (-ch.handlebarSteerDeg * Math.PI) / 180;
 
-      // Live articulated 3D levers, 0–68° throttle twist, and cruise lock ring
       clutchLeverPivot.rotation.y = (1 - curClutchEng) * 0.36;
       brakeLeverPivot.rotation.y = brakeHeld ? -0.34 : 0;
       throttleGripGroup.rotation.x = (-curThrottle * 68 * Math.PI) / 180;
       cruiseLockRing.visible = lockedThrottle > 0.01;
 
-      // 6-LED Top Shift-Light Array (blooms bright crimson at redline!)
       const rpmRatio = curRpm / Math.max(1000, p.redlineRpm);
       const redlineStrobe = rpmRatio >= 0.94 && Math.sin(tSec * 44) > 0;
       for (let i = 0; i < shiftLedMats.length; i++) {
@@ -828,16 +969,23 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         shiftLedMats[i].emissiveIntensity = lit ? (i >= 4 || redlineStrobe ? 4.5 : 2.2) : 0;
       }
 
-      // Refresh High-DPI TFT Dash texture at ~30Hz
-      if (now - lastDashUpdateMs >= 33) {
+      // Refresh per-bike cartoon console canvas at ~30Hz (with spring-damped needles!)
+      if (now - lastDashUpdateMs >= 30) {
+        const dashDt = (now - lastDashUpdateMs) / 1000;
         lastDashUpdateMs = now;
-        tftDash.update({
+        consoleRenderer.update({
           preset: p,
+          dt: dashDt,
           rpm: curRpm,
           speedKph: curSpeedKph,
           gearIndex: curGear,
           runState: curRunState,
+          throttle: curThrottle,
+          brakeHeld,
+          leanAngleDeg: ch.leanAngleDeg,
+          distanceM: ch.distanceM,
           roadGradePct: routeSample.gradePct,
+          luggingIndexPct: luggingPct,
           forkCompressionMm: ch.forkCompressionMm,
           sprintElapsedSec: ch.sprintElapsedSec,
           sprintActive: ch.sprintActive,
@@ -849,7 +997,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         });
       }
 
-      // Update Monsoon Wet GPU Instanced Rain Streaks tilting with v_mps
+      // Monsoon Wet GPU Instanced Rain Streaks
       const rainOn = curWeather === 'monsoon-wet';
       rainInst.visible = rainOn;
       if (rainOn) {
@@ -873,7 +1021,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         rainInst.instanceMatrix.needsUpdate = true;
       }
 
-      // Update Rear Tire Smoke Slip Particles (Cam 2 Chase & Cam 3 Exhaust Action)
+      // Rear Tire Smoke Slip Particles
       const emitSmoke = (ch.rearWheelSpinning || ch.rearWheelHop) && cam !== 'pov';
       if (emitSmoke) {
         const idx = smokeCursor % SMOKE_COUNT;
@@ -901,7 +1049,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       smokeInst.count = activeSmoke;
       smokeInst.instanceMatrix.needsUpdate = true;
 
-      // Dynamic Speed FOV Warp (62° -> 86° at 180+ km/h) + Helmet Buffeting above 130 km/h
+      // Dynamic Speed FOV Warp (62° -> 86° at 180+ km/h) + Helmet Buffeting > 130 km/h
       const speedNorm = Math.max(0, Math.min(1, Math.abs(curSpeedKph) / 180));
       const buffetAmp =
         Math.abs(curSpeedKph) > 130
@@ -923,7 +1071,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         exteriorGroup.visible = false;
         povCockpitGroup.visible = true;
 
-        // Ride 5 style Helmet Cam: 30% Head Horizon Lock (camera rolls 70% of bike lean)
         const leanRad = (-ch.leanAngleDeg * Math.PI) / 180;
         const pitchRad = (ch.pitchAngleDeg * Math.PI) / 180;
         camera.position.set(
@@ -934,7 +1081,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.rotation.order = 'YXZ';
         camera.rotation.set(-0.1 + pitchRad * 0.88, 0, leanRad * 0.7);
       } else if (cam === 'side') {
-        // Cam 2: Spring-Damped Dynamic 3D Chase Cam
         exteriorGroup.visible = true;
         povCockpitGroup.visible = false;
 
@@ -951,7 +1097,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.lookAt(ch.laneOffsetM, 0.78, -2.4);
         camera.rotation.z = (-ch.leanAngleDeg * 0.24 * Math.PI) / 180;
       } else {
-        // Cam 3: Low Exhaust & Swingarm Action Cam (GoPro frame-mounted)
         exteriorGroup.visible = true;
         povCockpitGroup.visible = false;
 
@@ -964,7 +1109,39 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.lookAt(ch.laneOffsetM + 0.12, 0.44, -0.55);
       }
 
-      // Direct DOM update for dynamic warnings (zero React re-renders)
+      // Peripheral Comic / Anime Radial Speed-Streak Lines (>110 km/h)
+      const fxCanvas = speedFxCanvasRef.current;
+      if (fxCanvas) {
+        const fxCtx = fxCanvas.getContext('2d');
+        if (fxCtx) {
+          const fw = fxCanvas.width;
+          const fh = fxCanvas.height;
+          fxCtx.clearRect(0, 0, fw, fh);
+
+          if (Math.abs(curSpeedKph) > 110) {
+            const intensity = Math.min(1, (Math.abs(curSpeedKph) - 110) / 85);
+            const cx = fw * 0.5;
+            const cy = fh * 0.44;
+            const maxR = Math.hypot(fw, fh) * 0.56;
+            fxCtx.strokeStyle = `rgba(241, 245, 249, ${0.42 * intensity})`;
+            fxCtx.lineWidth = 1.8;
+
+            const streakCount = 26;
+            for (let i = 0; i < streakCount; i++) {
+              const ang = (i / streakCount) * Math.PI * 2 + Math.sin(tSec * 22 + i) * 0.04;
+              const pulse = ((tSec * 9 + i * 0.37) % 1);
+              const rStart = maxR * (0.58 + (1 - intensity) * 0.14 + pulse * 0.14);
+              const rEnd = maxR * 1.04;
+              fxCtx.beginPath();
+              fxCtx.moveTo(cx + Math.cos(ang) * rStart, cy + Math.sin(ang) * rStart);
+              fxCtx.lineTo(cx + Math.cos(ang) * rEnd, cy + Math.sin(ang) * rEnd);
+              fxCtx.stroke();
+            }
+          }
+        }
+      }
+
+      // Direct DOM update for dynamic warnings
       if (warningBannerRef.current) {
         let msg = '';
         if (ch.loopOutWarning) {
@@ -984,7 +1161,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         warningBannerRef.current.style.display = msg ? 'block' : 'none';
       }
 
-      // Ultra: Selective HDR Bloom + Vignette; Performance: Direct 60fps render
       if (curQuality === 'ultra') {
         composer.render();
       } else {
@@ -1001,17 +1177,22 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       resizeObserver.disconnect();
       composer.dispose();
       track.dispose();
-      tftDash.dispose();
+      consoleRenderer.dispose();
+      toonGrad.dispose();
       textures.dispose();
 
-      // Dispose all geometries & materials cleanly
-      cncMetalMat.dispose();
-      darkAnodizedMat.dispose();
-      carbonMat.dispose();
-      tireMat.dispose();
-      tankPaintMat.dispose();
+      inkOutlineMat.dispose();
+      chromeToonMat.dispose();
+      cncMetalToonMat.dispose();
+      darkAnodizedToonMat.dispose();
+      carbonToonMat.dispose();
+      tireToonMat.dispose();
+      tankPaintToonMat.dispose();
       brakeDiscMat.dispose();
       exhaustCanisterMat.dispose();
+      ktmVisorMat.dispose();
+      sugomiCoverMat.dispose();
+      monoShockMat.dispose();
       tailLightMat.dispose();
       headlightMat.dispose();
       flameOuterMat.dispose();
@@ -1019,7 +1200,9 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       gripIndexMat.dispose();
       cruiseLockRingMat.dispose();
       fluidCupMat.dispose();
-      tftScreenMat.dispose();
+      roundPrimaryScreenMat.dispose();
+      roundSecondaryScreenMat.dispose();
+      rectTftScreenMat.dispose();
       rainMat.dispose();
       smokeMat.dispose();
       shiftLedMats.forEach((m) => m.dispose());
@@ -1032,6 +1215,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       gripGeo.dispose();
       mirrorGeo.dispose();
       forkCapGeo.dispose();
+      roundCupGeo.dispose();
+      roundFaceGeo.dispose();
       shiftLedGeo.dispose();
       rainGeo.dispose();
       smokeGeo.dispose();
@@ -1042,6 +1227,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
   return (
     <div className="webgl-viewport-host">
       <div ref={containerRef} className="webgl-canvas-mount" />
+      <canvas ref={speedFxCanvasRef} className="speed-lines-overlay" />
       <div ref={warningBannerRef} className="webgl-warning-pill" style={{ display: 'none' }} />
     </div>
   );

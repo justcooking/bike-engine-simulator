@@ -1,3 +1,5 @@
+import type { RevLimiterMode } from '../data/engines';
+import { getSharedRevLimiterState } from '../physics/drivetrain';
 import type { EngineRunState } from '../physics/drivetrain';
 import { EXHAUST_PROFILES, resolveExhaustAcoustics } from '../data/exhausts';
 import type { ExhaustProfile } from '../data/exhausts';
@@ -21,10 +23,14 @@ export interface AudioUpdateParams {
   shiftCutActive?: boolean;
   stallEventOccurred?: boolean;
   isOverrunDecel?: boolean;
+  ecuCutActive?: boolean;
+  revLimiterMode?: RevLimiterMode;
   exhaust?: ExhaustProfile;
   dbKillerInstalled?: boolean;
   onExhaustPop?: (event: ExhaustPopEvent) => void;
 }
+
+const LIMITER_GAIN_RAMP_SEC = 0.002; // 2ms smooth gain ramp to avoid digital clicks
 
 function createTanhCurve(drive: number, samples = 1024): Float32Array<ArrayBuffer> {
   const curve = new Float32Array(new ArrayBuffer(samples * 4));
@@ -34,6 +40,19 @@ function createTanhCurve(drive: number, samples = 1024): Float32Array<ArrayBuffe
     curve[i] = Math.tanh(k * x) / Math.tanh(k);
   }
   return curve;
+}
+
+function rampGainSmooth(
+  gainParam: AudioParam,
+  target: number,
+  now: number,
+  rampSec = LIMITER_GAIN_RAMP_SEC,
+): void {
+  const safeCurrent = Math.max(0.0005, gainParam.value);
+  const safeTarget = Math.max(0.0005, target);
+  gainParam.cancelScheduledValues(now);
+  gainParam.setValueAtTime(safeCurrent, now);
+  gainParam.linearRampToValueAtTime(safeTarget, now + rampSec);
 }
 
 export class EngineAudioController {
@@ -61,6 +80,7 @@ export class EngineAudioController {
   private exhaustBus: GainNode | null = null;
   private cleanDriveGain: GainNode | null = null;
   private satDriveGain: GainNode | null = null;
+  private waveShaper: WaveShaperNode | null = null;
   private subBassFilter: BiquadFilterNode | null = null;
   private metallicRingFilter: BiquadFilterNode | null = null;
   private mufflerLowPass: BiquadFilterNode | null = null;
@@ -70,6 +90,11 @@ export class EngineAudioController {
   private noiseBuffer: AudioBuffer | null = null;
 
   private popCooldownSec = 0;
+  private prevEcuCutActive = false;
+  private limiterPhaseDeg = 0;
+  private limiterCylinderStep = 0;
+  private lastPuffTimeSec = 0;
+  private lastCutPopTimeSec = 0;
   private isRunning = false;
   private muted = false;
 
@@ -261,6 +286,7 @@ export class EngineAudioController {
     this.exhaustBus = exhaustBus;
     this.cleanDriveGain = cleanDriveGain;
     this.satDriveGain = satDriveGain;
+    this.waveShaper = waveShaper;
     this.subBassFilter = subBassFilter;
     this.metallicRingFilter = metallicRingFilter;
     this.mufflerLowPass = mufflerLowPass;
@@ -305,8 +331,8 @@ export class EngineAudioController {
     crackleFilter.Q.value = 1.6;
 
     const burstGain = this.ctx.createGain();
-    burstGain.gain.setValueAtTime(0.001, now);
-    burstGain.gain.linearRampToValueAtTime(0.45 * safeIntensity, now + 0.005);
+    burstGain.gain.setValueAtTime(0.0005, now);
+    burstGain.gain.linearRampToValueAtTime(0.45 * safeIntensity, now + LIMITER_GAIN_RAMP_SEC);
     burstGain.gain.exponentialRampToValueAtTime(0.001, now + 0.065 + safeIntensity * 0.045);
 
     const thumpOsc = this.ctx.createOscillator();
@@ -315,7 +341,8 @@ export class EngineAudioController {
     thumpOsc.frequency.exponentialRampToValueAtTime(48, now + 0.075);
 
     const thumpGain = this.ctx.createGain();
-    thumpGain.gain.setValueAtTime(0.28 * safeIntensity, now);
+    thumpGain.gain.setValueAtTime(0.0005, now);
+    thumpGain.gain.linearRampToValueAtTime(0.28 * safeIntensity, now + LIMITER_GAIN_RAMP_SEC);
     thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
 
     burst.connect(crackleFilter);
@@ -328,6 +355,67 @@ export class EngineAudioController {
     burst.start(now, Math.random() * 0.8, 0.14);
     thumpOsc.start(now);
     thumpOsc.stop(now + 0.09);
+  }
+
+  private triggerCompressedAirPuff(rpm: number, includeValveClick: boolean, fastMode: boolean): void {
+    if (
+      !this.isRunning ||
+      !this.ctx ||
+      !this.exhaustBus ||
+      !this.masterGain ||
+      !this.noiseBuffer ||
+      this.muted
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const minIntervalSec = fastMode ? 0.016 : 0.024;
+    if (now - this.lastPuffTimeSec < minIntervalSec) {
+      return;
+    }
+    this.lastPuffTimeSec = now;
+
+    // Quiet compressed-air exhaust puff (unfired cylinder pumping through exhaust port)
+    const puffSource = this.ctx.createBufferSource();
+    puffSource.buffer = this.noiseBuffer;
+
+    const puffFilter = this.ctx.createBiquadFilter();
+    puffFilter.type = 'bandpass';
+    puffFilter.frequency.setValueAtTime(
+      Math.max(520, Math.min(1350, 620 + (rpm / 11000) * 520)),
+      now,
+    );
+    puffFilter.Q.value = 1.9;
+
+    const puffGain = this.ctx.createGain();
+    puffGain.gain.setValueAtTime(0.0005, now);
+    puffGain.gain.linearRampToValueAtTime(fastMode ? 0.085 : 0.072, now + LIMITER_GAIN_RAMP_SEC);
+    puffGain.gain.exponentialRampToValueAtTime(0.0008, now + (fastMode ? 0.019 : 0.026));
+
+    puffSource.connect(puffFilter);
+    puffFilter.connect(puffGain);
+    puffGain.connect(this.exhaustBus);
+    puffSource.start(now, Math.random() * 0.7, 0.04);
+
+    if (includeValveClick) {
+      // Crisp mechanical valvetrain click audible when combustion pulse is muted
+      const clickOsc = this.ctx.createOscillator();
+      clickOsc.type = 'triangle';
+      const clickStartHz = fastMode ? 3150 : 2550;
+      clickOsc.frequency.setValueAtTime(clickStartHz, now);
+      clickOsc.frequency.exponentialRampToValueAtTime(clickStartHz * 0.42, now + 0.009);
+
+      const clickGain = this.ctx.createGain();
+      clickGain.gain.setValueAtTime(0.0005, now);
+      clickGain.gain.linearRampToValueAtTime(fastMode ? 0.036 : 0.028, now + LIMITER_GAIN_RAMP_SEC);
+      clickGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.011);
+
+      clickOsc.connect(clickGain);
+      clickGain.connect(this.masterGain);
+      clickOsc.start(now);
+      clickOsc.stop(now + 0.013);
+    }
   }
 
   public triggerStallClunk(): void {
@@ -387,6 +475,7 @@ export class EngineAudioController {
     this.exhaustBus = null;
     this.cleanDriveGain = null;
     this.satDriveGain = null;
+    this.waveShaper = null;
     this.subBassFilter = null;
     this.metallicRingFilter = null;
     this.mufflerLowPass = null;
@@ -408,6 +497,11 @@ export class EngineAudioController {
     this.windGain = null;
     this.tireHumOsc = null;
     this.tireHumGain = null;
+    this.prevEcuCutActive = false;
+    this.limiterPhaseDeg = 0;
+    this.limiterCylinderStep = 0;
+    this.lastPuffTimeSec = 0;
+    this.lastCutPopTimeSec = 0;
     this.isRunning = false;
   }
 
@@ -505,6 +599,7 @@ export class EngineAudioController {
     const crankT = params.crankTimerSec ?? now;
 
     if (runState === 'CRANKING') {
+      this.prevEcuCutActive = false;
       const compPulse = 0.5 + 0.5 * Math.sin(crankT * Math.PI * 2 * 3.5);
       this.starterOsc.frequency.setTargetAtTime(390 + compPulse * 70, now, 0.02);
       this.starterGain.gain.setTargetAtTime(0.14 + compPulse * 0.08, now, 0.02);
@@ -522,12 +617,19 @@ export class EngineAudioController {
     this.starterGain.gain.setTargetAtTime(0.001, now, 0.025);
 
     if (runState === 'STALLED' || runState === 'OFF' || params.rpm <= 12) {
+      this.prevEcuCutActive = false;
       this.firingGain.gain.setTargetAtTime(0.001, now, 0.04);
       this.harmonicGain.gain.setTargetAtTime(0.001, now, 0.04);
       this.knockGain.gain.setTargetAtTime(0.001, now, 0.04);
       this.noiseGain.gain.setTargetAtTime(0.001, now, 0.04);
       return;
     }
+
+    const sharedLimiter = getSharedRevLimiterState();
+    const ecuCutActive = params.ecuCutActive ?? sharedLimiter.ecuCutActive;
+    const revLimiterMode: RevLimiterMode = params.revLimiterMode ?? sharedLimiter.mode;
+    const recoveredFromCut = this.prevEcuCutActive && !ecuCutActive;
+    this.prevEcuCutActive = ecuCutActive;
 
     const cyclesPerRev = params.strokeCycles === 2 ? 1 : 0.5;
     const firingHz = Math.max(
@@ -561,24 +663,126 @@ export class EngineAudioController {
     const decelBurbleScale = params.isOverrunDecel ? 0.88 : 1.0;
     const baseGain =
       (0.15 + params.throttle * 0.22) * cutScale * lugIrregularity * decelBurbleScale;
-    this.firingGain.gain.setTargetAtTime(Math.max(0.002, baseGain), now, 0.025);
-    this.harmonicGain.gain.setTargetAtTime(
-      Math.max(0.002, baseGain * (0.55 + luggingRatio * 0.25)),
-      now,
-      0.025,
-    );
-    this.knockGain.gain.setTargetAtTime(Math.max(0.001, knockLevel * cutScale), now, 0.02);
+    const harmonicBaseGain = baseGain * (0.55 + luggingRatio * 0.25);
 
-    this.noiseFilter.frequency.setTargetAtTime(
-      340 + (params.rpm / 10000) * 2400 + params.throttle * 1200 + luggingRatio * 750,
-      now,
-      0.03,
-    );
-    this.noiseGain.gain.setTargetAtTime(
-      (0.035 + params.throttle * 0.09 + luggingRatio * 0.07) * (shiftCutActive ? 1.4 : 1.0),
-      now,
-      0.03,
-    );
+    // Advance firing-event phase counter for rev-limiter acoustics
+    const cycleSpanDeg = params.strokeCycles === 2 ? 360 : 720;
+    const firingIntervalDeg = cycleSpanDeg / Math.max(1, params.cylinderCount);
+    this.limiterPhaseDeg += (params.rpm / 60) * 360 * dt;
+    let firingEventTriggered = false;
+    while (this.limiterPhaseDeg >= firingIntervalDeg) {
+      this.limiterPhaseDeg -= firingIntervalDeg;
+      this.limiterCylinderStep = (this.limiterCylinderStep + 1) % 64;
+      firingEventTriggered = true;
+    }
+
+    if (ecuCutActive) {
+      if (revLimiterMode === 'single' || revLimiterMode === 'single-fast') {
+        // Mute main combustion pulse with 2ms smooth ramp; output quiet compressed-air puff + valvetrain click
+        rampGainSmooth(this.firingGain.gain, 0.0008, now, LIMITER_GAIN_RAMP_SEC);
+        rampGainSmooth(this.harmonicGain.gain, 0.0008, now, LIMITER_GAIN_RAMP_SEC);
+        this.knockGain.gain.setTargetAtTime(0.0008, now, 0.01);
+        this.noiseFilter.frequency.setTargetAtTime(
+          revLimiterMode === 'single-fast' ? 1180 : 880,
+          now,
+          0.015,
+        );
+        rampGainSmooth(this.noiseGain.gain, 0.022, now, LIMITER_GAIN_RAMP_SEC);
+
+        if (firingEventTriggered) {
+          this.triggerCompressedAirPuff(params.rpm, true, revLimiterMode === 'single-fast');
+        }
+      } else {
+        // Multi-cylinder rev-limiter flutter: skip combustion pulses across alternating/rotating cylinder indices
+        let isCutCylinder = false;
+        if (revLimiterMode === 'twin-alt') {
+          const cylIdx = this.limiterCylinderStep % 2;
+          const skippedCyl = Math.floor(this.limiterCylinderStep / 2) % 2;
+          isCutCylinder = cylIdx === skippedCyl;
+        } else {
+          // inline4-rolling: rotate cut slots across the 4-cylinder firing sequence
+          const cylIdx = this.limiterCylinderStep % 4;
+          const cutSlotA = Math.floor(this.limiterCylinderStep / 4) % 4;
+          const cutSlotB = (cutSlotA + 2) % 4;
+          isCutCylinder = cylIdx === cutSlotA || cylIdx === cutSlotB;
+        }
+
+        if (isCutCylinder) {
+          rampGainSmooth(this.firingGain.gain, 0.001, now, LIMITER_GAIN_RAMP_SEC);
+          rampGainSmooth(this.harmonicGain.gain, 0.001, now, LIMITER_GAIN_RAMP_SEC);
+          rampGainSmooth(this.noiseGain.gain, 0.028, now, LIMITER_GAIN_RAMP_SEC);
+          if (firingEventTriggered) {
+            this.triggerCompressedAirPuff(params.rpm, false, true);
+          }
+        } else {
+          rampGainSmooth(this.firingGain.gain, Math.max(0.002, baseGain * 0.92), now, LIMITER_GAIN_RAMP_SEC);
+          rampGainSmooth(
+            this.harmonicGain.gain,
+            Math.max(0.002, harmonicBaseGain * 0.92),
+            now,
+            LIMITER_GAIN_RAMP_SEC,
+          );
+          rampGainSmooth(
+            this.noiseGain.gain,
+            0.035 + params.throttle * 0.085,
+            now,
+            LIMITER_GAIN_RAMP_SEC,
+          );
+        }
+
+        this.knockGain.gain.setTargetAtTime(Math.max(0.001, knockLevel * 0.35), now, 0.015);
+        this.noiseFilter.frequency.setTargetAtTime(
+          420 + (params.rpm / 10000) * 2400 + params.throttle * 1100,
+          now,
+          0.02,
+        );
+      }
+    } else {
+      if (recoveredFromCut) {
+        // 2ms smooth ramp back into full combustion gain on limiter recovery
+        rampGainSmooth(this.firingGain.gain, Math.max(0.002, baseGain), now, LIMITER_GAIN_RAMP_SEC);
+        rampGainSmooth(
+          this.harmonicGain.gain,
+          Math.max(0.002, harmonicBaseGain),
+          now,
+          LIMITER_GAIN_RAMP_SEC,
+        );
+        rampGainSmooth(
+          this.noiseGain.gain,
+          (0.035 + params.throttle * 0.09 + luggingRatio * 0.07) * (shiftCutActive ? 1.4 : 1.0),
+          now,
+          LIMITER_GAIN_RAMP_SEC,
+        );
+
+        // Free-Flow Exhaust Crackle: trigger pop + exhaust flame callback on non-cat exhausts when cut clears
+        if (!exhaust.catInstalled && now - this.lastCutPopTimeSec >= 0.045) {
+          this.lastCutPopTimeSec = now;
+          const popIntensity = Math.min(1.0, 0.72 + (params.rpm / 12000) * 0.28);
+          this.triggerOverrunPop(popIntensity, acoustics.metallicRingHz);
+          const isBlueFlame =
+            exhaust.id === 'sc-project-crt' || acoustics.baffleRemoved;
+          params.onExhaustPop?.({
+            intensity: popIntensity,
+            isBlueFlame,
+          });
+        }
+      } else {
+        this.firingGain.gain.setTargetAtTime(Math.max(0.002, baseGain), now, 0.025);
+        this.harmonicGain.gain.setTargetAtTime(Math.max(0.002, harmonicBaseGain), now, 0.025);
+        this.noiseGain.gain.setTargetAtTime(
+          (0.035 + params.throttle * 0.09 + luggingRatio * 0.07) * (shiftCutActive ? 1.4 : 1.0),
+          now,
+          0.03,
+        );
+      }
+
+      this.knockGain.gain.setTargetAtTime(Math.max(0.001, knockLevel * cutScale), now, 0.02);
+      this.noiseFilter.frequency.setTargetAtTime(
+        340 + (params.rpm / 10000) * 2400 + params.throttle * 1200 + luggingRatio * 750,
+        now,
+        0.03,
+      );
+    }
 
     this.popCooldownSec = Math.max(0, this.popCooldownSec - dt);
     if (params.isOverrunDecel && params.rpm > 3400 && this.popCooldownSec <= 0) {

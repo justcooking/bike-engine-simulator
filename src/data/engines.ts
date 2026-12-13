@@ -1,3 +1,16 @@
+export type RevLimiterMode =
+  | 'single'
+  | 'single-fast'
+  | 'twin-alt'
+  | 'inline4-rolling';
+
+export interface RevLimiterConfig {
+  softCutRpm: number;
+  hardCutRpm: number;
+  hysteresisRpm: number;
+  mode: RevLimiterMode;
+}
+
 export interface EngineTransmissionSpec {
   primaryRatio: number;
   gears: readonly number[];
@@ -40,6 +53,7 @@ export interface EnginePreset {
   strokeCycles: 2 | 4;
   accentColor: string;
   description: string;
+  revLimiter: RevLimiterConfig;
   transmission: EngineTransmissionSpec;
   chassis: EngineChassisSpec;
 }
@@ -67,6 +81,12 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     accentColor: '#f59e0b',
     description:
       'Long-stroke 348cc single with tall overdrive gearing for relaxed highway cruising, paired with a heavy flywheel pulse.',
+    revLimiter: {
+      softCutRpm: 5750,
+      hardCutRpm: 5950,
+      hysteresisRpm: 190,
+      mode: 'single',
+    },
     transmission: {
       primaryRatio: 2.095,
       gears: [3.071, 1.947, 1.407, 1.1, 0.9],
@@ -109,6 +129,12 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     accentColor: '#10b981',
     description:
       'Square 66x66mm city-tuned single with short sprockets and Glide Through Technology (GTT) low-speed anti-stall assist.',
+    revLimiter: {
+      softCutRpm: 8250,
+      hardCutRpm: 8550,
+      hysteresisRpm: 170,
+      mode: 'single',
+    },
     transmission: {
       primaryRatio: 2.818,
       gears: [2.917, 1.857, 1.333, 1.05, 0.88],
@@ -151,6 +177,12 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     accentColor: '#f97316',
     description:
       'High-revving short-stroke DOHC thumper with close 6-speed ratios and snappy throttle response.',
+    revLimiter: {
+      softCutRpm: 10150,
+      hardCutRpm: 10450,
+      hysteresisRpm: 145,
+      mode: 'single-fast',
+    },
     transmission: {
       primaryRatio: 2.667,
       gears: [2.5, 1.813, 1.421, 1.143, 0.957, 0.84],
@@ -193,6 +225,12 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     accentColor: '#ef4444',
     description:
       '648cc 270-degree crank parallel twin delivering broad mid-range torque and a signature off-beat twin cadence.',
+    revLimiter: {
+      softCutRpm: 7350,
+      hardCutRpm: 7500,
+      hysteresisRpm: 165,
+      mode: 'twin-alt',
+    },
     transmission: {
       primaryRatio: 2.051,
       gears: [2.615, 1.813, 1.429, 1.19, 1.04, 0.962],
@@ -235,6 +273,12 @@ export const ENGINE_PRESETS: EnginePreset[] = [
     accentColor: '#22c55e',
     description:
       '948cc four-cylinder screamer with smooth 180-degree firing intervals and effortless top-end pull.',
+    revLimiter: {
+      softCutRpm: 10700,
+      hardCutRpm: 11000,
+      hysteresisRpm: 125,
+      mode: 'inline4-rolling',
+    },
     transmission: {
       primaryRatio: 1.627,
       gears: [2.692, 2.059, 1.65, 1.409, 1.222, 1.034],

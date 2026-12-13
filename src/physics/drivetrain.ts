@@ -1,4 +1,4 @@
-import type { EnginePreset } from '../data/engines';
+import type { EnginePreset, RevLimiterMode } from '../data/engines';
 import {
   computeSoundPressureDba,
   EXHAUST_PROFILES,
@@ -11,6 +11,12 @@ import type { RiderInputState } from '../hooks/useRiderControls';
 export type DrivetrainMode = 'FREE_REV' | 'ROAD_DYNO';
 
 export type EngineRunState = 'OFF' | 'CRANKING' | 'RUNNING' | 'STALLED';
+
+export interface SharedRevLimiterState {
+  presetId: string;
+  ecuCutActive: boolean;
+  mode: RevLimiterMode;
+}
 
 export interface SprocketMod {
   frontDelta: number;
@@ -44,6 +50,7 @@ export interface DrivetrainStepInput {
   slipperActiveTimerSec: number;
   kickbackAngleDeg: number;
   stallEventTriggered: boolean;
+  ecuCutActive?: boolean;
 }
 
 export interface DrivetrainStepOutput {
@@ -61,6 +68,7 @@ export interface DrivetrainStepOutput {
   slipperActiveTimerSec: number;
   slipperClutchActive: boolean;
   gttActive: boolean;
+  ecuCutActive: boolean;
   starterInterlockBlocked: boolean;
   stallEventOccurred: boolean;
   kickbackAngleDeg: number;
@@ -99,6 +107,26 @@ const SLIPPER_FEEDBACK_DURATION_SEC = 0.22;
 const STARTER_CRANK_TARGET_RPM = 390;
 const STARTER_CATCH_SEC = 0.45;
 const IGNITION_FLARE_DURATION_SEC = 0.28;
+const SOFT_CUT_MAX_TORQUE_REDUCTION = 0.35;
+const RAD_PER_SEC_TO_RPM = 60 / (2 * Math.PI);
+
+let sharedRevLimiterState: SharedRevLimiterState = {
+  presetId: '',
+  ecuCutActive: false,
+  mode: 'single',
+};
+
+export function getSharedRevLimiterState(): Readonly<SharedRevLimiterState> {
+  return sharedRevLimiterState;
+}
+
+export function resetSharedRevLimiterState(): void {
+  sharedRevLimiterState = {
+    presetId: '',
+    ecuCutActive: false,
+    mode: 'single',
+  };
+}
 
 export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -180,15 +208,46 @@ export function computeEngineTorqueNm(
     exhaust,
     exhaustBackpressure,
   );
-  const overRevScale =
-    clampedRpm > preset.redlineRpm && blendedTorque > 0
-      ? Math.max(
-          0.12,
-          1 - (clampedRpm - preset.redlineRpm) / Math.max(800, preset.maxRpm - preset.redlineRpm),
-        )
-      : 1.0;
 
-  return blendedTorque > 0 ? blendedTorque * overRevScale : blendedTorque;
+  if (blendedTorque <= 0) {
+    return blendedTorque;
+  }
+
+  // Smoothly taper positive engine torque by up to 35% between softCutRpm and hardCutRpm
+  const { softCutRpm, hardCutRpm } = preset.revLimiter;
+  if (clampedRpm > softCutRpm) {
+    const span = Math.max(1, hardCutRpm - softCutRpm);
+    const progress = clamp((clampedRpm - softCutRpm) / span, 0, 1);
+    const smoothProgress = progress * progress * (3 - 2 * progress);
+    const softCutScale = 1 - SOFT_CUT_MAX_TORQUE_REDUCTION * smoothProgress;
+    return blendedTorque * softCutScale;
+  }
+
+  return blendedTorque;
+}
+
+function evaluateEcuLimiterHysteresis(
+  preset: EnginePreset,
+  rpm: number,
+  throttle: number,
+  runState: EngineRunState,
+  prevEcuCutActive: boolean,
+): boolean {
+  if (runState !== 'RUNNING') {
+    return false;
+  }
+
+  const { hardCutRpm, hysteresisRpm } = preset.revLimiter;
+  const reEngageRpm = hardCutRpm - hysteresisRpm;
+
+  if (prevEcuCutActive) {
+    if (rpm <= reEngageRpm || throttle <= 0.05) {
+      return false;
+    }
+    return true;
+  }
+
+  return rpm >= hardCutRpm && throttle > 0.08;
 }
 
 export function applyGearShift(
@@ -215,6 +274,8 @@ export function applyGearShift(
 
   const isUpshift = nextGear > currentGearIndex && currentGearIndex >= 1;
   const isDownshiftIntoGear = nextGear >= 1 && nextGear < currentGearIndex;
+  const mechanicalOverspeedCeiling =
+    Math.max(preset.maxRpm, preset.revLimiter.hardCutRpm) + 1200;
 
   let nextRpm = currentRpm;
   let shiftCutTimerSec = 0;
@@ -225,7 +286,7 @@ export function applyGearShift(
       shiftCutTimerSec = SHIFT_CUT_DURATION_SEC;
       if (currentSpeedMps > 1.2) {
         const { coupledRpm } = computeCoupledRpm(preset, currentSpeedMps, nextGear, sprocketMod);
-        nextRpm = clamp(coupledRpm, 400, preset.maxRpm);
+        nextRpm = clamp(coupledRpm, 400, mechanicalOverspeedCeiling);
       }
     } else if (isDownshiftIntoGear && currentSpeedMps > 1.2) {
       const { coupledRpm } = computeCoupledRpm(preset, currentSpeedMps, nextGear, sprocketMod);
@@ -235,10 +296,10 @@ export function applyGearShift(
           nextRpm = clamp(
             preset.redlineRpm + (coupledRpm - preset.redlineRpm) * 0.16,
             preset.idleRpm * 0.7,
-            preset.maxRpm,
+            mechanicalOverspeedCeiling,
           );
         } else {
-          nextRpm = clamp(coupledRpm, preset.idleRpm * 0.7, preset.maxRpm);
+          nextRpm = clamp(coupledRpm, preset.idleRpm * 0.7, mechanicalOverspeedCeiling);
         }
       } else {
         nextRpm = clamp(coupledRpm, 450, preset.redlineRpm);
@@ -279,6 +340,8 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   const maxClutchTorque =
     preset.transmission.maxClutchTorqueNm ?? Math.max(60, preset.transmission.peakTorqueNm * 2.4);
   const maxTireTractionN = massKg * GRAVITY * 1.15;
+  const mechanicalOverspeedCeiling =
+    Math.max(preset.maxRpm, preset.revLimiter.hardCutRpm) + 1200;
 
   // 1. Throttle twist-up, lock clamp, and automatic return-spring decay
   let throttle = clamp(input.currentThrottle, 0, 1);
@@ -411,6 +474,21 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     effectiveThrottle = 0;
   }
 
+  // Schmitt-Trigger ECU Rev-Limiter Hysteresis state
+  const prevEcuCutActive =
+    input.ecuCutActive !== undefined
+      ? input.ecuCutActive
+      : sharedRevLimiterState.presetId === preset.id
+        ? sharedRevLimiterState.ecuCutActive
+        : false;
+  let ecuCutActive = evaluateEcuLimiterHysteresis(
+    preset,
+    workingRpm,
+    throttle,
+    runState,
+    prevEcuCutActive,
+  );
+
   // 4. Road resistance, grade & braking forces
   const clampedInclinePct = clamp(controls.inclinePct, 0, 16);
   const inclineRad = Math.atan(clampedInclinePct / 100);
@@ -453,7 +531,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     return { nextSpeed: clamp(candidate, -7.5, 95), accel: rawAccel };
   };
 
-  // 5. Coupled rotational & linear kinematics + physically scaled engine braking
+  // 5. Coupled rotational & linear kinematics + ECU rev-limiter hysteresis + engine braking
   let engineTorqueNm = 0;
   let engineBrakingTorqueNm = 0;
   let driveForceN = 0;
@@ -472,38 +550,59 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         ? clamp((idleGap / preset.idleRpm) * 0.45, 0, 0.36)
         : 0;
 
-    const rawTorque = computeEngineTorqueNm(
+    const fullEngineBrakeTorqueNm = computeEngineBrakeTorqueNm(
       preset,
       workingRpm,
-      Math.max(effectiveThrottle, idleAssistThrottle),
-      exhaust,
       resolvedExhaust.backpressure,
     );
-    const flareBoost = flareTimerSec > 0 ? 1.35 : 1.0;
-    engineTorqueNm = rawTorque * flareBoost;
 
-    if (effectiveThrottle < 0.08 && workingRpm > preset.idleRpm) {
-      const closedBlend = clamp((0.08 - effectiveThrottle) / 0.08, 0, 1);
-      engineBrakingTorqueNm =
-        computeEngineBrakeTorqueNm(preset, workingRpm, resolvedExhaust.backpressure) * closedBlend;
+    if (ecuCutActive) {
+      // Fuel/ignition cut: net combustion torque drops to closed-throttle engine braking drag
+      engineTorqueNm = -fullEngineBrakeTorqueNm;
+      engineBrakingTorqueNm = fullEngineBrakeTorqueNm;
+    } else {
+      const rawTorque = computeEngineTorqueNm(
+        preset,
+        workingRpm,
+        Math.max(effectiveThrottle, idleAssistThrottle),
+        exhaust,
+        resolvedExhaust.backpressure,
+      );
+      const flareBoost = flareTimerSec > 0 ? 1.35 : 1.0;
+      engineTorqueNm = rawTorque * flareBoost;
+
+      if (effectiveThrottle < 0.08 && workingRpm > preset.idleRpm) {
+        const closedBlend = clamp((0.08 - effectiveThrottle) / 0.08, 0, 1);
+        engineBrakingTorqueNm = fullEngineBrakeTorqueNm * closedBlend;
+      }
     }
+
+    const integrateUnloadedCrankRpm = (): number => {
+      if (flareTimerSec > 0 && !ecuCutActive && throttle < 0.15) {
+        const flareDiff = 1850 - workingRpm;
+        const flareStep = clamp(flareDiff * 7.5 * dt, -3500 * dt, 3500 * dt);
+        return clamp(workingRpm + flareStep, preset.idleRpm * 0.72, mechanicalOverspeedCeiling);
+      }
+
+      // Real flywheel inertia dynamics: d(omega)/dt = netTorque / J_flywheel
+      // Light viscous windage stabilizes partial throttle while allowing WOT to bounce cleanly off hardCutRpm
+      const rpmOverIdle = Math.max(0, workingRpm - preset.idleRpm);
+      const revSpan = Math.max(2000, preset.revLimiter.hardCutRpm - preset.idleRpm);
+      const windageDragNm = ecuCutActive
+        ? 0
+        : (rpmOverIdle / revSpan) *
+          preset.transmission.peakTorqueNm *
+          0.18 *
+          (1 - effectiveThrottle * 0.75);
+      const netCrankTorqueNm = engineTorqueNm - windageDragNm;
+      const alphaRadPerSec2 = netCrankTorqueNm / Math.max(0.08, flywheelInertia);
+      const dRpm = alphaRadPerSec2 * RAD_PER_SEC_TO_RPM * dt;
+      return clamp(workingRpm + dRpm, preset.idleRpm * 0.72, mechanicalOverspeedCeiling);
+    };
 
     if (controls.mode === 'FREE_REV') {
       nextSpeedMps = 0;
-      const targetRevRpm =
-        flareTimerSec > 0
-          ? 1850
-          : preset.idleRpm + effectiveThrottle * (preset.maxRpm - preset.idleRpm);
-      const diffRpm = targetRevRpm - workingRpm;
-      const maxRisePerSec =
-        (1150 / Math.max(0.09, flywheelInertia)) * (0.4 + effectiveThrottle * 0.8);
-      const maxDropPerSec =
-        (720 / Math.max(0.09, flywheelInertia)) * (0.85 + resolvedExhaust.backpressure * 0.25);
-      const stepRpm =
-        diffRpm >= 0
-          ? Math.min(diffRpm, maxRisePerSec * dt)
-          : Math.max(diffRpm, -maxDropPerSec * dt);
-      nextRpm = clamp(workingRpm + stepRpm, preset.idleRpm * 0.72, preset.maxRpm);
+      nextRpm = integrateUnloadedCrankRpm();
     } else if (isCoupledDrive) {
       const slipRpmDiff = workingRpm - coupledRpm;
       const isLocked =
@@ -511,7 +610,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
 
       if (isLocked) {
         const effectiveDriveTorqueNm =
-          engineBrakingTorqueNm > 0 && engineTorqueNm < 0
+          ecuCutActive || (engineBrakingTorqueNm > 0 && engineTorqueNm < 0)
             ? -engineBrakingTorqueNm
             : engineTorqueNm;
         const rawDriveForceN =
@@ -533,10 +632,10 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
           nextRpm = clamp(
             preset.redlineRpm + (updatedCoupled - preset.redlineRpm) * 0.16,
             400,
-            preset.maxRpm,
+            mechanicalOverspeedCeiling,
           );
         } else {
-          nextRpm = clamp(updatedCoupled, 0, preset.maxRpm);
+          nextRpm = clamp(updatedCoupled, 0, mechanicalOverspeedCeiling);
         }
       } else {
         const effectiveClutchCap = maxClutchTorque * Math.pow(clutchEngagement, 1.45);
@@ -567,16 +666,16 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
 
         const netCrankTorque = engineTorqueNm - clutchTorqueNm;
         const alphaRadPerSec2 = netCrankTorque / Math.max(0.08, flywheelInertia);
-        const dRpm = ((alphaRadPerSec2 * 60) / (2 * Math.PI)) * dt;
+        const dRpm = alphaRadPerSec2 * RAD_PER_SEC_TO_RPM * dt;
         const candidateRpm = workingRpm + dRpm;
 
         if (
           (slipRpmDiff > 0 && candidateRpm <= updatedCoupled) ||
           (slipRpmDiff < 0 && candidateRpm >= updatedCoupled)
         ) {
-          nextRpm = clamp(updatedCoupled, 0, preset.maxRpm);
+          nextRpm = clamp(updatedCoupled, 0, mechanicalOverspeedCeiling);
         } else {
-          nextRpm = clamp(candidateRpm, 0, preset.maxRpm);
+          nextRpm = clamp(candidateRpm, 0, mechanicalOverspeedCeiling);
         }
       }
 
@@ -588,24 +687,14 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         stallEventOccurred = true;
         kickbackAngleDeg = -13.5;
         nextRpm = 0;
+        ecuCutActive = false;
       }
     } else {
       driveForceN = 0;
       const integrated = integrateRoadSpeed(0);
       netAccelMps2 = integrated.accel;
       nextSpeedMps = integrated.nextSpeed;
-
-      const targetFreeRpm =
-        flareTimerSec > 0
-          ? 1850
-          : preset.idleRpm + effectiveThrottle * (preset.maxRpm - preset.idleRpm);
-      const inertiaRate = (880 / Math.max(0.08, flywheelInertia)) * dt;
-      const diff = targetFreeRpm - workingRpm;
-      nextRpm = clamp(
-        workingRpm + Math.sign(diff) * Math.min(Math.abs(diff), inertiaRate),
-        preset.idleRpm * 0.72,
-        preset.maxRpm,
-      );
+      nextRpm = integrateUnloadedCrankRpm();
     }
   } else if (runState === 'CRANKING') {
     driveForceN = 0;
@@ -630,6 +719,12 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     }
   }
 
+  sharedRevLimiterState = {
+    presetId: preset.id,
+    ecuCutActive,
+    mode: preset.revLimiter.mode,
+  };
+
   const isOverrunDecel =
     runState === 'RUNNING' && throttle < 0.05 && nextRpm > 3200;
 
@@ -639,7 +734,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     rpm: nextRpm,
     idleRpm: preset.idleRpm,
     redlineRpm: preset.redlineRpm,
-    throttle: effectiveThrottle,
+    throttle: ecuCutActive ? 0 : effectiveThrottle,
     isRunning: runState === 'RUNNING',
     isCranking: runState === 'CRANKING',
     popActive: false,
@@ -660,6 +755,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     slipperActiveTimerSec,
     slipperClutchActive,
     gttActive,
+    ecuCutActive,
     starterInterlockBlocked,
     stallEventOccurred,
     kickbackAngleDeg,

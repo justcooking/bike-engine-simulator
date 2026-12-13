@@ -11,7 +11,8 @@ import { FiringPhaseWheel } from './components/FiringPhaseWheel';
 import { OscilloscopeCanvas } from './components/OscilloscopeCanvas';
 import { GearingSawtoothChart } from './components/charts/GearingSawtoothChart';
 import { DynoCurveChart } from './components/charts/DynoCurveChart';
-import { RoadSimulatorCanvas } from './components/road/RoadSimulatorCanvas';
+import { RoadViewportCanvas } from './components/road/RoadViewportCanvas';
+import { XRayEnginePip } from './components/road/XRayEnginePip';
 import { RidingTutorialOverlay } from './components/RidingTutorialOverlay';
 import { EngineAudioController } from './audio/EngineAudioController';
 import { useRiderControls } from './hooks/useRiderControls';
@@ -40,9 +41,9 @@ type WorkspaceViewMode = 'LAB_BENCH' | 'ROAD_TRACK';
 
 const CAMERA_ORDER: readonly RoadCameraMode[] = ['pov', 'side', 'chase'];
 const CAMERA_LABELS: Record<RoadCameraMode, string> = {
-  pov: '1: Handlebar POV',
-  side: '2: Side Suspension',
-  chase: '3: Exhaust Chase',
+  pov: 'Cam 1: Handlebar POV',
+  side: 'Cam 2: Side Suspension',
+  chase: 'Cam 3: Exhaust Chase',
 };
 
 interface TelemetrySnapshot {
@@ -197,10 +198,11 @@ export function App() {
   );
   const [dbKillerInstalled, setDbKillerInstalled] = useState<boolean>(true);
 
-  const [viewMode, setViewMode] = useState<WorkspaceViewMode>('LAB_BENCH');
+  const [viewMode, setViewMode] = useState<WorkspaceViewMode>('ROAD_TRACK');
   const [routeId, setRouteId] = useState<RoadRouteId>('malabar-nh66');
   const [cameraMode, setCameraMode] = useState<RoadCameraMode>('pov');
   const [showXrayPip, setShowXrayPip] = useState<boolean>(true);
+  const [benchDrawerOpen, setBenchDrawerOpen] = useState<boolean>(false);
 
   const [mode, setMode] = useState<DrivetrainMode>('ROAD_DYNO');
   const [gearIndex, setGearIndex] = useState<number>(0);
@@ -232,7 +234,7 @@ export function App() {
     mutedRef.current = muted;
   }, [muted]);
 
-  const viewModeRef = useRef<WorkspaceViewMode>('LAB_BENCH');
+  const viewModeRef = useRef<WorkspaceViewMode>('ROAD_TRACK');
   const routeIdRef = useRef<RoadRouteId>('malabar-nh66');
   useEffect(() => {
     viewModeRef.current = viewMode;
@@ -247,7 +249,7 @@ export function App() {
     autoClutch: true,
     exhaust: EXHAUST_PROFILES[0],
     dbKillerInstalled: true,
-    allowHillRollback: false,
+    allowHillRollback: true,
   });
 
   useEffect(() => {
@@ -275,12 +277,39 @@ export function App() {
   const slipperTimerRef = useRef<number>(0);
   const kickbackAngleRef = useRef<number>(0);
   const chassisRef = useRef<ChassisState>(createInitialChassisState());
+  const brakeHeldLiveRef = useRef<boolean>(false);
+  const lockedThrottleLiveRef = useRef<number>(0);
+  const pistonSpeedMpsLiveRef = useRef<number>(0);
+  const luggingIndexPctLiveRef = useRef<number>(0);
+  const isOverrunDecelLiveRef = useRef<boolean>(false);
+  const slipperActiveLiveRef = useRef<boolean>(false);
+  const gttActiveLiveRef = useRef<boolean>(false);
   const exhaustFlameRef = useRef<ExhaustFlameState>({
     intensity: 0,
     isBlueFlame: false,
     timestampMs: -1000,
   });
   const audioRef = useRef<EngineAudioController | null>(null);
+
+  const liveViewportRefs = useMemo(
+    () => ({
+      rpmRef,
+      throttleRef,
+      clutchEngagementRef,
+      speedMpsRef,
+      runStateRef,
+      chassisRef,
+      exhaustFlameRef,
+      brakeHeldRef: brakeHeldLiveRef,
+      lockedThrottleRef: lockedThrottleLiveRef,
+      pistonSpeedMpsRef: pistonSpeedMpsLiveRef,
+      luggingIndexPctRef: luggingIndexPctLiveRef,
+      isOverrunDecelRef: isOverrunDecelLiveRef,
+      slipperActiveRef: slipperActiveLiveRef,
+      gttActiveRef: gttActiveLiveRef,
+    }),
+    [],
+  );
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() =>
     buildInitialTelemetry(
@@ -616,6 +645,11 @@ export function App() {
       shiftCutTimerRef.current = step.shiftCutTimerSec;
       slipperTimerRef.current = step.slipperActiveTimerSec;
       kickbackAngleRef.current = step.kickbackAngleDeg;
+      brakeHeldLiveRef.current = riderStateRef.current.brakeHeld;
+      lockedThrottleLiveRef.current = riderStateRef.current.lockedThrottle;
+      isOverrunDecelLiveRef.current = step.isOverrunDecel;
+      slipperActiveLiveRef.current = step.slipperClutchActive;
+      gttActiveLiveRef.current = step.gttActive;
 
       if (step.runState === 'RUNNING' || step.runState === 'CRANKING' || step.rpm > 0) {
         const degPerSec = (step.rpm / 60) * 360;
@@ -634,6 +668,8 @@ export function App() {
         speedKph: Math.max(0, step.speedKph),
         isStalled: step.runState === 'STALLED' || step.runState === 'OFF',
       });
+      pistonSpeedMpsLiveRef.current = stress.pistonSpeedMps;
+      luggingIndexPctLiveRef.current = stress.luggingIndexPct;
 
       audioRef.current?.update({
         rpm: step.rpm,
@@ -745,18 +781,10 @@ export function App() {
       <header className="lab-header">
         <div>
           <p className="eyebrow">POWERTRAIN &amp; DYNAMICS SIMULATION LAB</p>
-          <h1>Stroke &amp; Firing — Engineering Bench ⇄ Playable Road Simulator</h1>
+          <h1>Stroke &amp; Firing — Playable Road Simulator ⇄ Dyno Bench</h1>
         </div>
         <div className="header-controls">
           <div className="mode-toggle workspace-toggle" role="group" aria-label="Workspace View Mode">
-            <button
-              type="button"
-              className={viewMode === 'LAB_BENCH' ? 'active' : ''}
-              onClick={() => handleSelectWorkspaceMode('LAB_BENCH')}
-              title="Switch to Dyno & Cutaway Lab Bench (Tab)"
-            >
-              Lab Bench
-            </button>
             <button
               type="button"
               className={viewMode === 'ROAD_TRACK' ? 'active' : ''}
@@ -764,6 +792,14 @@ export function App() {
               title="Switch to Playable Road Simulator (Tab)"
             >
               Road Simulator
+            </button>
+            <button
+              type="button"
+              className={viewMode === 'LAB_BENCH' ? 'active' : ''}
+              onClick={() => handleSelectWorkspaceMode('LAB_BENCH')}
+              title="Switch to Full Dyno & Gearing Bench (Tab)"
+            >
+              Full Dyno &amp; Gearing Bench
             </button>
           </div>
           {viewMode === 'LAB_BENCH' && (
@@ -920,7 +956,7 @@ export function App() {
         <section className="panel road-track-panel tabular-nums" aria-label="Playable Road Simulator">
           <div className="panel-head-inline">
             <div className="route-selector-group">
-              <h2>Playable Road Simulator</h2>
+              <h2>Playable Road Viewport</h2>
               <div className="route-pills">
                 {ROAD_ROUTES.map((route) => (
                   <button
@@ -941,18 +977,17 @@ export function App() {
             <div className="track-toolbar">
               <button
                 type="button"
-                className="link-btn"
-                onClick={handleCycleCamera}
-                title="Cycle Camera Angle (V)"
-              >
-                Cam [V]: {CAMERA_LABELS[cameraMode]}
-              </button>
-              <button
-                type="button"
                 className={`link-btn ${showXrayPip ? 'pip-active' : ''}`}
                 onClick={() => setShowXrayPip((v) => !v)}
               >
-                {showXrayPip ? 'X-Ray PIP: ON' : 'X-Ray PIP: OFF'}
+                {showXrayPip ? 'X-Ray ON' : 'X-Ray OFF'}
+              </button>
+              <button
+                type="button"
+                className={`link-btn ${benchDrawerOpen ? 'pip-active' : ''}`}
+                onClick={() => setBenchDrawerOpen((v) => !v)}
+              >
+                {benchDrawerOpen ? 'Hide Bench Drawer ▲' : 'Dyno & Sprocket Drawer ▼'}
               </button>
               <button type="button" className="link-btn" onClick={resetRoadRun}>
                 Reset Run
@@ -961,61 +996,55 @@ export function App() {
           </div>
 
           <div className="road-stage-wrap">
-            <RoadSimulatorCanvas
+            <RoadViewportCanvas
               preset={preset}
               exhaust={exhaust}
               routeId={routeId}
               cameraMode={cameraMode}
-              chassisRef={chassisRef}
-              exhaustFlameRef={exhaustFlameRef}
-              speedKph={telemetry.speedKph}
-              rpm={telemetry.rpm}
               gearIndex={gearIndex}
-              roadGradePct={telemetry.liveRoadGradePct}
-              runState={telemetry.runState}
-              luggingIndexPct={telemetry.stress.luggingIndexPct}
-              isOverrunDecel={telemetry.isOverrunDecel}
+              manualInclinePct={inclinePct}
+              liveRefs={liveViewportRefs}
             />
 
+            {/* Top-Right Camera Angle Pill */}
+            <button
+              type="button"
+              className="camera-pill-overlay"
+              onClick={handleCycleCamera}
+              title="Switch Camera Angle (V)"
+            >
+              [V] {CAMERA_LABELS[cameraMode]}
+            </button>
+
+            {/* Top-Left Glassmorphic X-Ray Engine Cutaway & Mini-Dyno Pod */}
             {showXrayPip && (
-              <div className="xray-pip-dock" aria-label="X-Ray Engine Cutaway Picture-in-Picture">
-                <div className="xray-pip-header">
-                  <span>X-RAY ENGINE CUTAWAY</span>
-                  <button
-                    type="button"
-                    className="pip-close-btn"
-                    onClick={() => setShowXrayPip(false)}
-                    aria-label="Hide X-Ray PIP"
-                  >
-                    ✕
-                  </button>
-                </div>
-                <div className="xray-pip-body">
-                  <EngineCadCanvas
-                    preset={preset}
-                    crankAngleRef={crankAngleRef}
-                    rpm={telemetry.rpm}
-                    throttle={telemetry.throttle}
-                    runState={telemetry.runState}
-                    gearIndex={gearIndex}
-                    speedKph={Math.max(0, telemetry.speedKph)}
-                    stress={telemetry.stress}
-                    sprocketMod={sprocketMod}
-                    shiftCutActive={telemetry.shiftCutActive}
-                    slipperClutchActive={telemetry.slipperClutchActive}
-                    gttActive={telemetry.gttActive}
-                    starterInterlockBlocked={telemetry.starterInterlockBlocked}
-                    stallJoltActive={stallJoltActive}
-                    isOverrunDecel={telemetry.isOverrunDecel}
-                    engineBrakingTorqueNm={telemetry.engineBrakingTorqueNm}
-                    exhaustFlameRef={exhaustFlameRef}
-                  />
-                </div>
-              </div>
+              <XRayEnginePip
+                preset={preset}
+                exhaust={exhaust}
+                crankAngleRef={crankAngleRef}
+                rpmRef={rpmRef}
+                throttleRef={throttleRef}
+                exhaustFlameRef={exhaustFlameRef}
+                rpm={telemetry.rpm}
+                throttle={telemetry.throttle}
+                runState={telemetry.runState}
+                gearIndex={gearIndex}
+                speedKph={telemetry.speedKph}
+                stress={telemetry.stress}
+                sprocketMod={sprocketMod}
+                shiftCutActive={telemetry.shiftCutActive}
+                slipperClutchActive={telemetry.slipperClutchActive}
+                gttActive={telemetry.gttActive}
+                starterInterlockBlocked={telemetry.starterInterlockBlocked}
+                stallJoltActive={stallJoltActive}
+                isOverrunDecel={telemetry.isOverrunDecel}
+                engineBrakingTorqueNm={telemetry.engineBrakingTorqueNm}
+                onClose={() => setShowXrayPip(false)}
+              />
             )}
           </div>
 
-          {/* Steering / Lean Bar + Dyno Strip Incline & Sprocket Controls */}
+          {/* Steering / Lean Bar */}
           <div className="steer-strip">
             <div className="steer-bar-group">
               <span className="panel-meta">
@@ -1024,7 +1053,8 @@ export function App() {
                   {telemetry.leanAngleDeg >= 0 ? '+' : ''}
                   {telemetry.leanAngleDeg.toFixed(0)}°
                 </strong>{' '}
-                · Fork <strong>{Math.round(telemetry.forkCompressionMm)} mm</strong>
+                · Fork <strong>{Math.round(telemetry.forkCompressionMm)} mm</strong> ·{' '}
+                <strong>{telemetry.soundPressureDba.toFixed(1)} dBA</strong>
               </span>
               <div className="steer-slider-row">
                 <button
@@ -1072,12 +1102,93 @@ export function App() {
                   value={inclinePct}
                   onChange={(e) => setInclinePct(Number(e.target.value))}
                 />
-                <span className="panel-meta">
-                  Sprockets: <strong>{frontTeeth}T / {rearTeeth}T</strong>
-                </span>
               </div>
             )}
           </div>
+
+          {/* Collapsible Bottom Bench Drawer: Live Sprocket Tuning + Full Dyno & Sawtooth Charts */}
+          {benchDrawerOpen && (
+            <div className="bench-drawer-body">
+              <div className="drawer-tuning-row">
+                <div className="slider-group">
+                  <label htmlFor="drawer-front-sprocket">
+                    <span>
+                      Front Sprocket (
+                      {sprocketMod.frontDelta >= 0
+                        ? `+${sprocketMod.frontDelta}`
+                        : sprocketMod.frontDelta}
+                      T)
+                    </span>
+                    <strong>{frontTeeth}T</strong>
+                  </label>
+                  <input
+                    id="drawer-front-sprocket"
+                    type="range"
+                    min={-2}
+                    max={2}
+                    step={1}
+                    value={sprocketMod.frontDelta}
+                    onChange={(e) =>
+                      setSprocketMod((prev) => ({ ...prev, frontDelta: Number(e.target.value) }))
+                    }
+                  />
+                </div>
+                <div className="slider-group">
+                  <label htmlFor="drawer-rear-sprocket">
+                    <span>
+                      Rear Sprocket (
+                      {sprocketMod.rearDelta >= 0
+                        ? `+${sprocketMod.rearDelta}`
+                        : sprocketMod.rearDelta}
+                      T)
+                    </span>
+                    <strong>{rearTeeth}T</strong>
+                  </label>
+                  <input
+                    id="drawer-rear-sprocket"
+                    type="range"
+                    min={-5}
+                    max={5}
+                    step={1}
+                    value={sprocketMod.rearDelta}
+                    onChange={(e) =>
+                      setSprocketMod((prev) => ({ ...prev, rearDelta: Number(e.target.value) }))
+                    }
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => setSprocketMod({ frontDelta: 0, rearDelta: 0 })}
+                >
+                  Reset Stock Gearing
+                </button>
+              </div>
+
+              <div className="drawer-charts-grid">
+                <div className="panel">
+                  <DynoCurveChart
+                    preset={preset}
+                    rpmRef={rpmRef}
+                    throttleRef={throttleRef}
+                    gearIndex={gearIndex}
+                    sprocketMod={sprocketMod}
+                    isStalled={telemetry.runState !== 'RUNNING'}
+                    exhaust={exhaust}
+                  />
+                </div>
+                <div className="panel">
+                  <GearingSawtoothChart
+                    preset={preset}
+                    sprocketMod={sprocketMod}
+                    gearIndex={gearIndex}
+                    rpm={telemetry.rpm}
+                    speedKph={Math.max(0, telemetry.speedKph)}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
         </section>
       )}
 

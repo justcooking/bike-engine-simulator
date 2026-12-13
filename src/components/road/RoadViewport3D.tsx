@@ -19,6 +19,7 @@ import { createBikeConsoleRenderer } from '../../graphics/bikeConsoleRenderer';
 import { createDynamicTrackSystem } from '../../graphics/trackBuilder';
 import type { WeatherPreset } from '../../graphics/trackBuilder';
 import type { ExhaustFlameState } from '../EngineCadCanvas';
+import './roadViewport.css';
 
 export type GraphicsQuality = 'ultra' | 'performance';
 
@@ -157,7 +158,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     }
 
     const width = container.clientWidth || 920;
-    const height = container.clientHeight || 440;
+    const height = container.clientHeight || 430;
 
     // 1. WebGLRenderer + HDR Tone Mapping
     const renderer = new THREE.WebGLRenderer({
@@ -294,7 +295,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     bikePitchGroup.add(headlightSpot, headlightTarget);
     headlightSpot.target = headlightTarget;
 
-    // --- EXTERIOR 3D CEL-SHADED NAKED MOTORCYCLE (Cam 2 Chase & Cam 3 Exhaust Action) ---
+    // --- EXTERIOR 3D CEL-SHADED NAKED MOTORCYCLE ---
     const exteriorGroup = new THREE.Group();
     bikePitchGroup.add(exteriorGroup);
 
@@ -410,7 +411,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     addInkOutline(riderHelmet, inkOutlineMat, 1.06);
     chassisBody.add(riderTorso, riderHelmet);
 
-    // Cel-Shaded Swappable Exhaust Canister + Layered Volumetric Blue/Orange Flame Cones
     const exhaustGroup = new THREE.Group();
     exhaustGroup.position.set(0.22, 0.42, -0.22);
     chassisBody.add(exhaustGroup);
@@ -449,14 +449,11 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     flameLight.position.set(0, 0.1, 0.48);
     exhaustGroup.add(flameLight);
 
-    // =========================================================================
-    // FIRST-PERSON 3D CEL-SHADED HANDLEBAR & MORPHING PER-BIKE CONSOLE RIG
-    // =========================================================================
+    // --- FIRST-PERSON 3D CEL-SHADED HANDLEBAR & MORPHING PER-BIKE CONSOLE RIG ---
     const povCockpitGroup = new THREE.Group();
     povCockpitGroup.position.set(0, 1.0, -1.04);
     bikePitchGroup.add(povCockpitGroup);
 
-    // Sculpted Fuel Tank Crown
     const povTankCrown = new THREE.Mesh(
       new THREE.CylinderGeometry(0.18, 0.24, 0.42, 18, 1, false, 0, Math.PI),
       tankPaintToonMat,
@@ -467,7 +464,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     addInkOutline(povTankCrown, inkOutlineMat, 1.04);
     povCockpitGroup.add(povTankCrown);
 
-    // CNC Triple-Clamp & Fork Caps
     const tripleClamp = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.038, 0.11), cncMetalToonMat);
     addInkOutline(tripleClamp, inkOutlineMat, 1.06);
     povCockpitGroup.add(tripleClamp);
@@ -481,7 +477,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     addInkOutline(rightForkCap, inkOutlineMat, 1.1);
     povCockpitGroup.add(leftForkCap, rightForkCap);
 
-    // Tapered Fat-Bar Handlebars with Ink Outlines
     const handlebarCenter = new THREE.Mesh(
       new THREE.CylinderGeometry(0.017, 0.017, 0.24, 14),
       darkAnodizedToonMat,
@@ -509,7 +504,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     addInkOutline(rightBar, inkOutlineMat, 1.12);
     povCockpitGroup.add(handlebarCenter, leftBar, rightBar);
 
-    // Grips & Articulated Levers
     const gripGeo = new THREE.CylinderGeometry(0.021, 0.021, 0.16, 14);
     gripGeo.rotateZ(Math.PI / 2);
     const leftGrip = new THREE.Mesh(gripGeo, tireToonMat);
@@ -574,7 +568,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     fluidCap.position.set(0.185, 0.096, -0.01);
     povCockpitGroup.add(fluidCup, fluidCap);
 
-    // Bar-End Mirrors
     const mirrorGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.014, 18);
     mirrorGeo.rotateX(Math.PI / 2);
     const leftMirror = new THREE.Mesh(mirrorGeo, carbonToonMat);
@@ -603,7 +596,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     roundCupGeo.rotateX(Math.PI / 2);
     const roundFaceGeo = new THREE.CircleGeometry(0.066, 28);
 
-    // Housing 1: Honda CB350 — Centered Round Chrome-Ringed Gauge Cup
     const cb350Housing = new THREE.Group();
     cb350Housing.position.set(0, 0.132, -0.062);
     cb350Housing.rotation.x = -0.34;
@@ -614,7 +606,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     cb350Housing.add(cb350Cup, cb350Face);
     povCockpitGroup.add(cb350Housing);
 
-    // Housing 2: TVS Ronin 225 — Left-Offset Asymmetric Round Matte-Black Scrambler Pod (x = -0.085m)
     const roninHousing = new THREE.Group();
     roninHousing.position.set(-0.085, 0.132, -0.056);
     roninHousing.rotation.x = -0.34;
@@ -626,7 +617,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     roninHousing.add(roninCup, roninFace);
     povCockpitGroup.add(roninHousing);
 
-    // Housing 3: KTM 390 Duke Gen-3 — 5" Rectangular TFT Tablet + Orange Visor Cowl
     const ktmHousing = new THREE.Group();
     ktmHousing.position.set(0, 0.132, -0.06);
     ktmHousing.rotation.x = -0.34;
@@ -640,7 +630,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     ktmHousing.add(ktmBezel, ktmVisor, ktmScreen);
     povCockpitGroup.add(ktmHousing);
 
-    // Housing 4: RE Interceptor 650 — Twin-Pod Symmetrical Chrome Analog Clocks
     const reTwinHousing = new THREE.Group();
     reTwinHousing.position.set(0, 0.132, -0.062);
     reTwinHousing.rotation.x = -0.34;
@@ -666,7 +655,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     reTwinHousing.add(reLeftPod, reRightPod);
     povCockpitGroup.add(reTwinHousing);
 
-    // Housing 5: Kawasaki Z900 — 4.3" Sugomi TFT + Pointed Meter Cover + Top 6-LED Shift Bar
     const z900Housing = new THREE.Group();
     z900Housing.position.set(0, 0.128, -0.058);
     z900Housing.rotation.x = -0.34;
@@ -731,7 +719,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const smokePos = new Float32Array(SMOKE_COUNT * 3);
     let smokeCursor = 0;
 
-    // 8. HDR Post-Processing Composer (Selective Bloom + Vignette + Speed Chromatic Aberration)
+    // 8. HDR Post-Processing Composer
     const composer = new EffectComposer(renderer, {
       frameBufferType: THREE.HalfFloatType,
     });
@@ -759,7 +747,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
     const resizeObserver = new ResizeObserver(() => {
       const w = container.clientWidth || 920;
-      const h = container.clientHeight || 440;
+      const h = container.clientHeight || 430;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
@@ -812,7 +800,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         sunLight.castShadow = curQuality === 'ultra';
       }
 
-      // Morph 3D instrument housing whenever active bike preset changes
       if (lastPresetId !== p.id) {
         lastPresetId = p.id;
         tankPaintToonMat.color.setHex(getBikeTankColorHex(p.id));
@@ -935,7 +922,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       chassisBody.position.y = -(forkDropM * 0.5 + ch.rearCompression * 0.05);
       tailLightMat.emissiveIntensity = brakeHeld ? 4.4 : 1.6;
 
-      // Engine stress vibration on 3D handlebar cockpit
       const isLugging = curRunState === 'RUNNING' && luggingPct > 35;
       const isHighBuzz = curRunState === 'RUNNING' && pistonSpeedMps > 18;
       let vibX = 0;
@@ -953,7 +939,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       }
 
       povCockpitGroup.position.set(vibX, 1.0 - forkDropM * 0.55 + vibY, -1.04);
-      // Includes physical 90ms counter-steer handlebar flick from chassis.ts!
       povCockpitGroup.rotation.y = (-ch.handlebarSteerDeg * Math.PI) / 180;
 
       clutchLeverPivot.rotation.y = (1 - curClutchEng) * 0.36;
@@ -969,7 +954,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         shiftLedMats[i].emissiveIntensity = lit ? (i >= 4 || redlineStrobe ? 4.5 : 2.2) : 0;
       }
 
-      // Refresh per-bike cartoon console canvas at ~30Hz (with spring-damped needles!)
       if (now - lastDashUpdateMs >= 30) {
         const dashDt = (now - lastDashUpdateMs) / 1000;
         lastDashUpdateMs = now;
@@ -997,7 +981,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         });
       }
 
-      // Monsoon Wet GPU Instanced Rain Streaks
       const rainOn = curWeather === 'monsoon-wet';
       rainInst.visible = rainOn;
       if (rainOn) {
@@ -1021,7 +1004,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         rainInst.instanceMatrix.needsUpdate = true;
       }
 
-      // Rear Tire Smoke Slip Particles
       const emitSmoke = (ch.rearWheelSpinning || ch.rearWheelHop) && cam !== 'pov';
       if (emitSmoke) {
         const idx = smokeCursor % SMOKE_COUNT;
@@ -1049,7 +1031,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       smokeInst.count = activeSmoke;
       smokeInst.instanceMatrix.needsUpdate = true;
 
-      // Dynamic Speed FOV Warp (62° -> 86° at 180+ km/h) + Helmet Buffeting > 130 km/h
       const speedNorm = Math.max(0, Math.min(1, Math.abs(curSpeedKph) / 180));
       const buffetAmp =
         Math.abs(curSpeedKph) > 130
@@ -1066,7 +1047,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const chromaAmt = speedNorm > 0.35 ? (speedNorm - 0.35) * 0.0026 : 0;
       chromaOffset.set(chromaAmt, chromaAmt * 0.45);
 
-      // Camera Mode Positioning
       if (cam === 'pov') {
         exteriorGroup.visible = false;
         povCockpitGroup.visible = true;
@@ -1109,7 +1089,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.lookAt(ch.laneOffsetM + 0.12, 0.44, -0.55);
       }
 
-      // Peripheral Comic / Anime Radial Speed-Streak Lines (>110 km/h)
       const fxCanvas = speedFxCanvasRef.current;
       if (fxCanvas) {
         const fxCtx = fxCanvas.getContext('2d');
@@ -1129,7 +1108,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
             const streakCount = 26;
             for (let i = 0; i < streakCount; i++) {
               const ang = (i / streakCount) * Math.PI * 2 + Math.sin(tSec * 22 + i) * 0.04;
-              const pulse = ((tSec * 9 + i * 0.37) % 1);
+              const pulse = (tSec * 9 + i * 0.37) % 1;
               const rStart = maxR * (0.58 + (1 - intensity) * 0.14 + pulse * 0.14);
               const rEnd = maxR * 1.04;
               fxCtx.beginPath();
@@ -1141,7 +1120,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
-      // Direct DOM update for dynamic warnings
       if (warningBannerRef.current) {
         let msg = '';
         if (ch.loopOutWarning) {

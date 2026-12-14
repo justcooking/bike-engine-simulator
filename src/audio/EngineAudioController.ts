@@ -9,6 +9,12 @@ export interface ExhaustPopEvent {
   isBlueFlame: boolean;
 }
 
+export interface EnvironmentalAcousticsState {
+  slapbackMix: number; // 0..0.18 (Western Ghats cliff wall or passing bus/lorry)
+  slapbackPan: number; // -1 (left wall/bus) .. +1 (right wall/bus)
+  monsoonRainActive: boolean;
+}
+
 export interface AudioUpdateParams {
   rpm: number;
   throttle: number;
@@ -32,6 +38,37 @@ export interface AudioUpdateParams {
 }
 
 const SMOOTH_GAIN_RAMP_SEC = 0.002; // 2ms click-free gain ramp
+const SLAPBACK_DELAY_SEC = 0.028; // 28ms acoustic slapback off cliff walls & bus panels
+const SLAPBACK_BANDPASS_HZ = 1400; // 1.4 kHz reflection formant
+
+let sharedEnvAcoustics: EnvironmentalAcousticsState = {
+  slapbackMix: 0,
+  slapbackPan: 0,
+  monsoonRainActive: false,
+};
+
+export function setEnvironmentalAcousticsState(
+  patch: Partial<EnvironmentalAcousticsState>,
+): void {
+  sharedEnvAcoustics = {
+    slapbackMix:
+      patch.slapbackMix !== undefined
+        ? Math.max(0, Math.min(0.18, patch.slapbackMix))
+        : sharedEnvAcoustics.slapbackMix,
+    slapbackPan:
+      patch.slapbackPan !== undefined
+        ? Math.max(-1, Math.min(1, patch.slapbackPan))
+        : sharedEnvAcoustics.slapbackPan,
+    monsoonRainActive:
+      patch.monsoonRainActive !== undefined
+        ? patch.monsoonRainActive
+        : sharedEnvAcoustics.monsoonRainActive,
+  };
+}
+
+export function getEnvironmentalAcousticsState(): Readonly<EnvironmentalAcousticsState> {
+  return sharedEnvAcoustics;
+}
 
 function createTanhCurve(drive: number, samples = 1024): Float32Array<ArrayBuffer> {
   const curve = new Float32Array(new ArrayBuffer(samples * 4));
@@ -41,6 +78,32 @@ function createTanhCurve(drive: number, samples = 1024): Float32Array<ArrayBuffe
     curve[i] = Math.tanh(k * x) / Math.tanh(k);
   }
   return curve;
+}
+
+function createPinkNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
+  const length = Math.floor(ctx.sampleRate * durationSec);
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const out = buffer.getChannelData(0);
+  // Paul Kellet pink-noise approximation for natural rain patter
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  let b3 = 0;
+  let b4 = 0;
+  let b5 = 0;
+  let b6 = 0;
+  for (let i = 0; i < length; i++) {
+    const white = Math.random() * 2 - 1;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.969 * b2 + white * 0.153852;
+    b3 = 0.8665 * b3 + white * 0.3104856;
+    b4 = 0.55 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.016898;
+    out[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+    b6 = white * 0.115926;
+  }
+  return buffer;
 }
 
 function rampGainSmooth(
@@ -76,6 +139,12 @@ export class EngineAudioController {
   private windGain: GainNode | null = null;
   private tireHumOsc: OscillatorNode | null = null;
   private tireHumGain: GainNode | null = null;
+
+  // Environmental layers: 28ms Ghat/Bus slapback reflection + Monsoon pink-noise rain patter
+  private slapbackGain: GainNode | null = null;
+  private slapbackPanner: StereoPannerNode | null = null;
+  private rainFilter: BiquadFilterNode | null = null;
+  private rainGain: GainNode | null = null;
 
   // Acoustic exhaust waveguide & material formant chain
   private exhaustBus: GainNode | null = null;
@@ -163,6 +232,24 @@ export class EngineAudioController {
     const pipeWetGain = ctx.createGain();
     pipeWetGain.gain.value = 0.42;
 
+    // 28ms stereo slapback reflection (1.4 kHz bandpass) for Ghat cliff walls & bus/lorry overtakes
+    const slapbackDelay = ctx.createDelay(0.06);
+    slapbackDelay.delayTime.value = SLAPBACK_DELAY_SEC;
+
+    const slapbackFilter = ctx.createBiquadFilter();
+    slapbackFilter.type = 'bandpass';
+    slapbackFilter.frequency.value = SLAPBACK_BANDPASS_HZ;
+    slapbackFilter.Q.value = 1.35;
+
+    const slapbackGain = ctx.createGain();
+    slapbackGain.gain.value = 0.0005;
+
+    let slapbackPanner: StereoPannerNode | null = null;
+    if (typeof ctx.createStereoPanner === 'function') {
+      slapbackPanner = ctx.createStereoPanner();
+      slapbackPanner.pan.value = 0;
+    }
+
     exhaustBus.connect(cleanDriveGain);
     exhaustBus.connect(waveShaper);
     waveShaper.connect(satDriveGain);
@@ -180,6 +267,17 @@ export class EngineAudioController {
     pipeFeedbackGain.connect(pipeDelay);
     pipeDamping.connect(pipeWetGain);
     pipeWetGain.connect(masterGain);
+
+    // Wire exhaust slapback reflection branch
+    mufflerLowPass.connect(slapbackDelay);
+    slapbackDelay.connect(slapbackFilter);
+    slapbackFilter.connect(slapbackGain);
+    if (slapbackPanner) {
+      slapbackGain.connect(slapbackPanner);
+      slapbackPanner.connect(masterGain);
+    } else {
+      slapbackGain.connect(masterGain);
+    }
 
     const firingOsc = ctx.createOscillator();
     firingOsc.type = 'sawtooth';
@@ -237,6 +335,20 @@ export class EngineAudioController {
     const windGain = ctx.createGain();
     windGain.gain.value = 0.0005;
 
+    // Monsoon Downpour pink-noise rain patter (smoothly ducked behind exhaust)
+    const pinkNoiseBuffer = createPinkNoiseBuffer(ctx, 2.0);
+    const rainSource = ctx.createBufferSource();
+    rainSource.buffer = pinkNoiseBuffer;
+    rainSource.loop = true;
+
+    const rainFilter = ctx.createBiquadFilter();
+    rainFilter.type = 'bandpass';
+    rainFilter.frequency.value = 1350;
+    rainFilter.Q.value = 0.65;
+
+    const rainGain = ctx.createGain();
+    rainGain.gain.value = 0.0005;
+
     // Subtle tire road hum (85..210 Hz triangle)
     const tireHumOsc = ctx.createOscillator();
     tireHumOsc.type = 'triangle';
@@ -261,6 +373,10 @@ export class EngineAudioController {
     windFilter.connect(windGain);
     windGain.connect(masterGain);
 
+    rainSource.connect(rainFilter);
+    rainFilter.connect(rainGain);
+    rainGain.connect(masterGain);
+
     tireHumOsc.connect(tireHumFilter);
     tireHumFilter.connect(tireHumGain);
     tireHumGain.connect(masterGain);
@@ -277,6 +393,7 @@ export class EngineAudioController {
     knockOsc.start();
     noiseSource.start();
     windSource.start();
+    rainSource.start();
     tireHumOsc.start();
 
     if (ctx.state === 'suspended') {
@@ -310,6 +427,10 @@ export class EngineAudioController {
     this.windGain = windGain;
     this.tireHumOsc = tireHumOsc;
     this.tireHumGain = tireHumGain;
+    this.slapbackGain = slapbackGain;
+    this.slapbackPanner = slapbackPanner;
+    this.rainFilter = rainFilter;
+    this.rainGain = rainGain;
     this.isRunning = true;
   }
 
@@ -370,7 +491,6 @@ export class EngineAudioController {
     }
     this.lastAirThumpTimeSec = now;
 
-    // Quiet compressed-air pumping puff through the exhaust port
     const airBurst = this.ctx.createBufferSource();
     airBurst.buffer = this.noiseBuffer;
 
@@ -387,7 +507,6 @@ export class EngineAudioController {
     airGain.gain.linearRampToValueAtTime(fastMode ? 0.082 : 0.07, now + SMOOTH_GAIN_RAMP_SEC);
     airGain.gain.exponentialRampToValueAtTime(0.0008, now + (fastMode ? 0.019 : 0.026));
 
-    // Soft low-frequency cylinder compression-air thump (non-combusted)
     const thumpOsc = this.ctx.createOscillator();
     thumpOsc.type = 'sine';
     thumpOsc.frequency.setValueAtTime(fastMode ? 102 : 84, now);
@@ -488,6 +607,10 @@ export class EngineAudioController {
     this.windGain = null;
     this.tireHumOsc = null;
     this.tireHumGain = null;
+    this.slapbackGain = null;
+    this.slapbackPanner = null;
+    this.rainFilter = null;
+    this.rainGain = null;
     this.prevEcuCutActive = false;
     this.lastPerfectShiftSeq = 0;
     this.prevShiftGrade = null;
@@ -535,7 +658,10 @@ export class EngineAudioController {
       !this.windFilter ||
       !this.windGain ||
       !this.tireHumOsc ||
-      !this.tireHumGain
+      !this.tireHumGain ||
+      !this.slapbackGain ||
+      !this.rainFilter ||
+      !this.rainGain
     ) {
       return;
     }
@@ -567,6 +693,24 @@ export class EngineAudioController {
       now,
       0.05,
     );
+
+    // Environmental Acoustic Immersion:
+    // 1) Ghat Wall & Bus/Lorry-Pass 28ms 1.4kHz Stereo Slapback (up to 18% exhaust reflection)
+    const env = sharedEnvAcoustics;
+    this.slapbackGain.gain.setTargetAtTime(Math.max(0.0005, env.slapbackMix), now, 0.035);
+    if (this.slapbackPanner) {
+      this.slapbackPanner.pan.setTargetAtTime(env.slapbackPan, now, 0.04);
+    }
+
+    // 2) Monsoon Downpour soft pink-noise rain patter shifting pitch subtly with helmet wind speed
+    if (env.monsoonRainActive) {
+      const windPitchRatio = Math.min(1, speedMps / 42);
+      const duckFactor = 1 - Math.min(0.35, params.throttle * 0.35);
+      this.rainFilter.frequency.setTargetAtTime(1150 + windPitchRatio * 1450, now, 0.08);
+      this.rainGain.gain.setTargetAtTime((0.055 + windPitchRatio * 0.03) * duckFactor, now, 0.08);
+    } else {
+      this.rainGain.gain.setTargetAtTime(0.0005, now, 0.08);
+    }
 
     const loudnessGainBoost = Math.pow(10, acoustics.loudnessOffsetDb / 36);
     const targetMaster = this.muted ? 0 : Math.min(0.56, 0.34 * loudnessGainBoost);
@@ -682,7 +826,6 @@ export class EngineAudioController {
 
     if (ecuCutActive) {
       if (revLimiterStyle === 'single' || revLimiterStyle === 'single-fast') {
-        // Mute combustion firing pulse with 2ms ramp, leaving a quiet compressed-air thump
         rampGainSmooth(this.firingGain.gain, 0.0008, now, SMOOTH_GAIN_RAMP_SEC);
         rampGainSmooth(this.harmonicGain.gain, 0.0008, now, SMOOTH_GAIN_RAMP_SEC);
         rampGainSmooth(this.noiseGain.gain, 0.02, now, SMOOTH_GAIN_RAMP_SEC);
@@ -697,7 +840,6 @@ export class EngineAudioController {
           this.triggerCompressedAirThump(params.rpm, revLimiterStyle === 'single-fast');
         }
       } else {
-        // Skip alternating (twin-alt) or rotating (inline4-rolling) cylinder pulses for rapid flutter
         let isCutCylinder = false;
         if (revLimiterStyle === 'twin-alt') {
           const cylIdx = this.limiterCylinderStep % 2;

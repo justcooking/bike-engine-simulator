@@ -10,7 +10,7 @@ import {
 } from 'postprocessing';
 import type { EnginePreset } from '../../data/engines';
 import type { ExhaustProfile } from '../../data/exhausts';
-import { getRouteProfile, getRouteSampleAtDistance } from '../../data/routes';
+import { getRouteSampleAtDistance } from '../../data/routes';
 import type { RoadCameraMode, RoadRouteId } from '../../data/routes';
 import type { ChassisState } from '../../physics/chassis';
 import { getSharedRevLimiterState } from '../../physics/drivetrain';
@@ -24,7 +24,9 @@ import type {
   TrafficArchetype,
   TrafficLiveryVariant,
   TrafficMode,
+  TrafficVehicle,
 } from '../../physics/traffic';
+import { setEnvironmentalAcousticsState } from '../../audio/EngineAudioController';
 import { createProceduralTextureLibrary } from '../../graphics/proceduralTextures';
 import { createBikeConsoleRenderer } from '../../graphics/bikeConsoleRenderer';
 import { buildStylizedBikeMesh } from '../../graphics/bikeModelBuilder';
@@ -67,20 +69,227 @@ export interface RoadViewport3DProps {
   liveRefs: RoadViewportLiveRefs;
 }
 
-const RAIN_COUNT = 260;
+interface RidePersonalBests {
+  topSpeedKph: number;
+  best0To100Sec: number | null;
+  bestFlowStreak: number;
+  totalDistanceKm: number;
+}
+
+const PERSONAL_BESTS_STORAGE_KEY = 'bikeSimPersonalBests_v1';
+const RAIN_COUNT = 320;
 const SMOKE_COUNT = 32;
 const APEX_CURB_BLOCKS = 120;
 const TIRE_SCRUB_COUNT = 56;
+const STREETLAMP_COUNT = 12;
+const STREETLAMP_INTERVAL_M = 45;
 const CURB_SHAKE_HZ = 24;
 const PERFECT_SHIFT_FOV_PUNCH_DEG = 2.5;
 const PERFECT_SHIFT_FOV_PUNCH_SEC = 0.35;
 const HORN_PASS_FLASH_SEC = 0.32;
+
+const ATMOSPHERE_OPTIONS: readonly { id: WeatherPreset; label: string }[] = [
+  { id: 'golden-dusk', label: 'Malabar Sunset' },
+  { id: 'night-touge', label: 'Midnight NH-66' },
+  { id: 'monsoon-wet', label: 'Monsoon Downpour' },
+];
 
 const TRAFFIC_MODE_OPTIONS: readonly { id: TrafficMode; label: string }[] = [
   { id: 'off', label: 'Off' },
   { id: 'cruising', label: 'Cruising' },
   { id: 'rush', label: 'NH-66 Rush' },
 ];
+
+function loadPersonalBests(): RidePersonalBests {
+  try {
+    const raw = window.localStorage.getItem(PERSONAL_BESTS_STORAGE_KEY);
+    if (!raw) {
+      return { topSpeedKph: 0, best0To100Sec: null, bestFlowStreak: 0, totalDistanceKm: 0 };
+    }
+    const parsed = JSON.parse(raw) as Partial<RidePersonalBests>;
+    return {
+      topSpeedKph: typeof parsed.topSpeedKph === 'number' && Number.isFinite(parsed.topSpeedKph) ? parsed.topSpeedKph : 0,
+      best0To100Sec:
+        typeof parsed.best0To100Sec === 'number' && Number.isFinite(parsed.best0To100Sec)
+          ? parsed.best0To100Sec
+          : null,
+      bestFlowStreak:
+        typeof parsed.bestFlowStreak === 'number' && Number.isFinite(parsed.bestFlowStreak)
+          ? parsed.bestFlowStreak
+          : 0,
+      totalDistanceKm:
+        typeof parsed.totalDistanceKm === 'number' && Number.isFinite(parsed.totalDistanceKm)
+          ? parsed.totalDistanceKm
+          : 0,
+    };
+  } catch {
+    return { topSpeedKph: 0, best0To100Sec: null, bestFlowStreak: 0, totalDistanceKm: 0 };
+  }
+}
+
+function savePersonalBests(bests: RidePersonalBests): void {
+  try {
+    window.localStorage.setItem(PERSONAL_BESTS_STORAGE_KEY, JSON.stringify(bests));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function createSkyDomeTexture(mode: WeatherPreset): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    if (mode === 'golden-dusk') {
+      // Malabar Sunset: deep indigo zenith -> burnt coral -> warm saffron-gold horizon (#F59E0B)
+      grad.addColorStop(0.0, '#0a0f24');
+      grad.addColorStop(0.28, '#1e1b4b');
+      grad.addColorStop(0.46, '#7c2d12');
+      grad.addColorStop(0.54, '#ea580c');
+      grad.addColorStop(0.61, '#f59e0b');
+      grad.addColorStop(0.7, '#29151e');
+      grad.addColorStop(1.0, '#090d14');
+    } else if (mode === 'night-touge') {
+      // Midnight NH-66: deep obsidian zenith + faint sodium-vapor horizon glow
+      grad.addColorStop(0.0, '#010308');
+      grad.addColorStop(0.42, '#03060f');
+      grad.addColorStop(0.58, '#0c1322');
+      grad.addColorStop(0.64, '#1b1620');
+      grad.addColorStop(1.0, '#03050a');
+    } else {
+      // Monsoon Downpour: heavy storm slate zenith -> misty steel blue horizon
+      grad.addColorStop(0.0, '#070e17');
+      grad.addColorStop(0.38, '#111e2d');
+      grad.addColorStop(0.56, '#1e3246');
+      grad.addColorStop(0.66, '#0f1c29');
+      grad.addColorStop(1.0, '#081018');
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 256);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function drawProximityRadarCanvas(
+  canvas: HTMLCanvasElement,
+  vehicles: readonly TrafficVehicle[],
+  bikeDistanceM: number,
+  bikeLateralM: number,
+  timeSec: number,
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  // Check blind-spot threat on left & right sides (within -12m..+6m longitudinal, < 3.4m lateral)
+  let leftBlindThreat = false;
+  let rightBlindThreat = false;
+  for (let i = 0; i < vehicles.length; i++) {
+    const v = vehicles[i];
+    if (!v.active) continue;
+    const relD = v.distanceM - bikeDistanceM;
+    if (relD >= -12 && relD <= 6) {
+      const latDiff = v.lateralM - bikeLateralM;
+      if (latDiff < -0.2 && latDiff > -3.6) leftBlindThreat = true;
+      if (latDiff > 0.2 && latDiff < 3.6) rightBlindThreat = true;
+    }
+  }
+
+  const pulse = 0.55 + 0.45 * Math.sin(timeSec * 16);
+
+  // Pill background
+  ctx.fillStyle = 'rgba(7, 11, 18, 0.88)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(2, 2, w - 4, h - 4, h * 0.5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Warm amber blind-spot edge glow on Left or Right
+  if (leftBlindThreat) {
+    const gL = ctx.createLinearGradient(0, 0, 44, 0);
+    gL.addColorStop(0, `rgba(245, 158, 11, ${0.85 * pulse})`);
+    gL.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    ctx.fillStyle = gL;
+    ctx.beginPath();
+    ctx.roundRect(3, 3, 44, h - 6, h * 0.5);
+    ctx.fill();
+  }
+  if (rightBlindThreat) {
+    const gR = ctx.createLinearGradient(w, 0, w - 44, 0);
+    gR.addColorStop(0, `rgba(245, 158, 11, ${0.85 * pulse})`);
+    gR.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    ctx.fillStyle = gR;
+    ctx.beginPath();
+    ctx.roundRect(w - 47, 3, 44, h - 6, h * 0.5);
+    ctx.fill();
+  }
+
+  // Subtle horizontal lane guide lines & ±35m center axis
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cx, 6);
+  ctx.lineTo(cx, h - 6);
+  ctx.moveTo(22, cy);
+  ctx.lineTo(w - 22, cy);
+  ctx.stroke();
+
+  // Map relative lateral (-4.5..+4.5m -> X) and longitudinal (-35..+35m -> Y, ahead = top, behind = bottom)
+  const mapX = (relLatM: number): number => cx + (relLatM / 5.2) * (w * 0.42);
+  const mapY = (relDistM: number): number => cy - (relDistM / 35) * (h * 0.4);
+
+  // Draw nearby traffic within ±35m
+  for (let i = 0; i < vehicles.length; i++) {
+    const v = vehicles[i];
+    if (!v.active) continue;
+    const relD = v.distanceM - bikeDistanceM;
+    if (Math.abs(relD) > 35) continue;
+
+    const relLat = v.lateralM - bikeLateralM;
+    const px = Math.max(14, Math.min(w - 14, mapX(relLat)));
+    const py = Math.max(7, Math.min(h - 7, mapY(relD)));
+    const isHeavy = v.archetype === 'bus' || v.archetype === 'lorry';
+    const isBlind = relD >= -12 && relD <= 6 && Math.abs(relLat) < 3.6;
+
+    ctx.fillStyle = isBlind
+      ? '#f59e0b'
+      : v.oncoming
+        ? '#f8fafc'
+        : isHeavy
+          ? '#ef4444'
+          : '#38bdf8';
+
+    if (isHeavy) {
+      ctx.fillRect(px - 6, py - 4, 12, 8);
+    } else {
+      ctx.beginPath();
+      ctx.arc(px, py, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Player motorcycle chevron at center
+  ctx.fillStyle = '#10b981';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 6);
+  ctx.lineTo(cx + 5, cy + 5);
+  ctx.lineTo(cx, cy + 2.5);
+  ctx.lineTo(cx - 5, cy + 5);
+  ctx.closePath();
+  ctx.fill();
+}
 
 interface RoadEffectsAudio {
   updateCurbThrum: (active: boolean, speedKph: number) => void;
@@ -113,8 +322,6 @@ function createRoadEffectsAudio(): RoadEffectsAudio {
     }
     try {
       const audioCtx = new AudioCtx();
-
-      // Pre-build reusable white-noise buffer for zero-KB Doppler air-whoosh transients
       const bufLen = Math.floor(audioCtx.sampleRate * 0.6);
       const buf = audioCtx.createBuffer(1, bufLen, audioCtx.sampleRate);
       const chData = buf.getChannelData(0);
@@ -122,7 +329,6 @@ function createRoadEffectsAudio(): RoadEffectsAudio {
         chData[i] = Math.random() * 2 - 1;
       }
 
-      // 24 Hz Curb tire-thrum rig
       const osc = audioCtx.createOscillator();
       osc.type = 'triangle';
       osc.frequency.value = 54;
@@ -194,7 +400,6 @@ function createRoadEffectsAudio(): RoadEffectsAudio {
       const src = ctx.createBufferSource();
       src.buffer = noiseBuffer;
 
-      // Doppler bandpass frequency sweep: high -> low as vehicle whips past
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
       bp.Q.value = 1.65;
@@ -231,7 +436,6 @@ function createRoadEffectsAudio(): RoadEffectsAudio {
       }
       lastHornTimeSec = now;
 
-      // Dual-tone Indian motorcycle disc horn (410 Hz + 510 Hz)
       const freqs: readonly [number, number] = [410, 510];
       const hornFilter = ctx.createBiquadFilter();
       hornFilter.type = 'bandpass';
@@ -282,6 +486,11 @@ interface TrafficMeshSlot {
   headlightMat: THREE.MeshStandardMaterial;
   leftBlinkerMat: THREE.MeshStandardMaterial;
   rightBlinkerMat: THREE.MeshStandardMaterial;
+  tailTrailLeft: THREE.Mesh;
+  tailTrailRight: THREE.Mesh;
+  tailTrailMat: THREE.MeshBasicMaterial;
+  wetShimmerMesh: THREE.Mesh;
+  wetShimmerMat: THREE.MeshBasicMaterial;
   vortexLeft: THREE.Mesh | null;
   vortexRight: THREE.Mesh | null;
   vortexMat: THREE.MeshBasicMaterial | null;
@@ -392,7 +601,6 @@ function buildTrafficVehicleMesh(
     addBox(1.74, 0.62, 2.8, 0, 1.34, 0.28, bodyMat, 1.035);
     addBox(1.76, 0.42, 2.5, 0, 1.36, 0.25, glassMat, 1.01);
   } else if (archetype === 'bus') {
-    // Iconic Kerala Express (Red/Cream) or Malabar Coach (Green/White)
     widthM = 2.45;
     lengthM = 10.2;
     lightY = 0.92;
@@ -408,9 +616,7 @@ function buildTrafficVehicleMesh(
     );
     addBox(2.42, 1.32, 10.1, 0, 0.96, 0, lowerMat, 1.022);
     addBox(2.4, 1.36, 10.0, 0, 2.28, 0, upperMat, 1.022);
-    // Tinted panoramic side & rear windows
     addBox(2.44, 0.72, 8.9, 0, 2.22, 0.15, glassMat, 1.005);
-    // Glowing amber destination header board (front & rear)
     const destGeo = trackG(new THREE.BoxGeometry(1.55, 0.26, 0.08));
     const destFront = new THREE.Mesh(destGeo, destBoardMat);
     destFront.position.set(0, 2.86, -5.06);
@@ -418,21 +624,17 @@ function buildTrafficVehicleMesh(
     destRear.position.set(0, 2.86, 5.06);
     root.add(destFront, destRear);
   } else {
-    // Heavy Goods Lorry
     widthM = 2.4;
     lengthM = 8.5;
     lightY = 0.85;
     const cabMat = makeToon(livery === 0 ? 0xf59e0b : 0xb91c1c);
     const cargoMat = makeToon(livery === 0 ? 0x475569 : 0x3f6212);
-    // Forward cab
     addBox(2.3, 1.85, 2.15, 0, 1.35, -3.12, cabMat, 1.03);
     addBox(2.32, 0.65, 1.6, 0, 1.78, -3.32, glassMat, 1.01);
-    // Rear cargo box / tarpaulin load
     addBox(2.38, 2.2, 6.05, 0, 1.75, 1.15, cargoMat, 1.025);
     addBox(2.26, 0.24, 6.1, 0, 0.56, 1.15, bumperMat, 1.03);
   }
 
-  // Wheels (4 for cars/SUVs, 6 for bus/lorry)
   const wheelGeo = trackG(new THREE.CylinderGeometry(0.36, 0.36, 0.24, 12));
   wheelGeo.rotateZ(Math.PI / 2);
   const wheelZs =
@@ -447,7 +649,6 @@ function buildTrafficVehicleMesh(
     }
   }
 
-  // Rear Tail Lamps, Front Headlights & Blinking Amber LED Indicators
   const tailGeo = trackG(new THREE.BoxGeometry(archetype === 'bus' ? 0.52 : 0.34, 0.14, 0.08));
   const headGeo = trackG(new THREE.BoxGeometry(0.38, 0.16, 0.08));
   const blinkGeo = trackG(new THREE.BoxGeometry(0.16, 0.14, 0.09));
@@ -467,6 +668,45 @@ function buildTrafficVehicleMesh(
     blinkFront.position.set(side * (widthM * 0.46), lightY, -halfL - 0.03);
     root.add(tail, head, blinkRear, blinkFront);
   }
+
+  // Midnight NH-66 crisp red tail-light motion trails
+  const tailTrailMat = trackM(
+    new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  const trailGeo = trackG(new THREE.PlaneGeometry(0.18, 3.8));
+  trailGeo.rotateX(-Math.PI / 2);
+  const tailTrailLeft = new THREE.Mesh(trailGeo, tailTrailMat);
+  tailTrailLeft.position.set(-lampX, lightY, halfL + 1.95);
+  tailTrailLeft.visible = false;
+  const tailTrailRight = new THREE.Mesh(trailGeo, tailTrailMat);
+  tailTrailRight.position.set(lampX, lightY, halfL + 1.95);
+  tailTrailRight.visible = false;
+  root.add(tailTrailLeft, tailTrailRight);
+
+  // Monsoon Downpour wet-tarmac vertical shimmer streak beneath tail-lights & blinkers
+  const wetShimmerMat = trackM(
+    new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  const shimmerGeo = trackG(new THREE.PlaneGeometry(widthM * 0.92, 6.2));
+  shimmerGeo.rotateX(-Math.PI / 2);
+  const wetShimmerMesh = new THREE.Mesh(shimmerGeo, wetShimmerMat);
+  wetShimmerMesh.position.set(0, 0.028, halfL + 3.1);
+  wetShimmerMesh.visible = false;
+  root.add(wetShimmerMesh);
 
   // Subtle white aerodynamic slipstream vortex ribbons streaming off rear corners of buses/trucks/SUVs
   if (archetype === 'bus' || archetype === 'lorry' || archetype === 'suv') {
@@ -498,6 +738,11 @@ function buildTrafficVehicleMesh(
     headlightMat,
     leftBlinkerMat,
     rightBlinkerMat,
+    tailTrailLeft,
+    tailTrailRight,
+    tailTrailMat,
+    wetShimmerMesh,
+    wetShimmerMat,
     vortexLeft,
     vortexRight,
     vortexMat,
@@ -564,6 +809,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const speedFxCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const radarCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const warningBannerRef = useRef<HTMLDivElement | null>(null);
   const perfectShiftToastRef = useRef<HTMLDivElement | null>(null);
   const apexCarveToastRef = useRef<HTMLDivElement | null>(null);
@@ -571,14 +817,34 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
   const flowStreakPillRef = useRef<HTMLDivElement | null>(null);
   const nearMissToastRef = useRef<HTMLDivElement | null>(null);
 
+  // Live Personal Best DOM refs (zero per-frame React re-renders)
+  const pbTopSpeedRef = useRef<HTMLSpanElement | null>(null);
+  const pbZeroHundredRef = useRef<HTMLSpanElement | null>(null);
+  const pbFlowRef = useRef<HTMLSpanElement | null>(null);
+  const pbDistRef = useRef<HTMLSpanElement | null>(null);
+
+  const [atmosphere, setAtmosphere] = useState<WeatherPreset>(weather);
   const [trafficMode, setTrafficMode] = useState<TrafficMode>(() =>
     getDefaultTrafficModeForRoute(routeId),
   );
+  const [bestsOpen, setBestsOpen] = useState<boolean>(false);
+
+  const atmosphereRef = useRef<WeatherPreset>(weather);
   const trafficModeRef = useRef<TrafficMode>(getDefaultTrafficModeForRoute(routeId));
   const hornFlashTimerRef = useRef<number>(0);
   const hornAudioTriggerRef = useRef<(() => void) | null>(null);
+  const personalBestsRef = useRef<RidePersonalBests>(loadPersonalBests());
 
-  // Sync default traffic density when route changes (Off on Dyno Strip, Cruising on Highways)
+  // Sync external weather prop into local atmosphere switcher
+  useEffect(() => {
+    setAtmosphere(weather);
+    atmosphereRef.current = weather;
+  }, [weather]);
+
+  useEffect(() => {
+    atmosphereRef.current = atmosphere;
+  }, [atmosphere]);
+
   useEffect(() => {
     const nextDefault = getDefaultTrafficModeForRoute(routeId);
     setTrafficMode(nextDefault);
@@ -589,7 +855,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     trafficModeRef.current = trafficMode;
   }, [trafficMode]);
 
-  // Momentary [H] Horn / Pass-Flash trigger (flashes high-beam + dual-tone horn + yields fast-lane cars)
   const triggerHornPass = (): void => {
     hornFlashTimerRef.current = HORN_PASS_FLASH_SEC;
     hornAudioTriggerRef.current?.();
@@ -611,7 +876,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Orbit Camera 4 interactive drag state
   const orbitRef = useRef({
     azimuth: 0.72,
     elevation: 0.34,
@@ -625,7 +889,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     exhaust,
     routeId,
     cameraMode,
-    weather,
     highBeamOn,
     graphicsQuality,
     gearIndex,
@@ -638,7 +901,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       exhaust,
       routeId,
       cameraMode,
-      weather,
       highBeamOn,
       graphicsQuality,
       gearIndex,
@@ -649,7 +911,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     exhaust,
     routeId,
     cameraMode,
-    weather,
     highBeamOn,
     graphicsQuality,
     gearIndex,
@@ -685,7 +946,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // 2. Scene, Fog & Stylized Lighting Rig
+    // 2. Scene, Multi-Band Sky Dome, Fog & Stylized Lighting Rig
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0b1021);
     const fog = new THREE.FogExp2(0x161d2c, 0.0085);
@@ -693,7 +954,34 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
     const camera = new THREE.PerspectiveCamera(60, width / height, 0.06, 420);
 
-    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.95);
+    const skyTexSunset = createSkyDomeTexture('golden-dusk');
+    const skyTexMidnight = createSkyDomeTexture('night-touge');
+    const skyTexMonsoon = createSkyDomeTexture('monsoon-wet');
+    const skyDomeGeo = new THREE.SphereGeometry(290, 24, 16);
+    const skyDomeMat = new THREE.MeshBasicMaterial({
+      map: skyTexSunset,
+      side: THREE.BackSide,
+      fog: false,
+      depthWrite: false,
+    });
+    const skyDomeMesh = new THREE.Mesh(skyDomeGeo, skyDomeMat);
+    scene.add(skyDomeMesh);
+
+    // Malabar Sunset glowing coastal sun reflection streak over the Arabian Sea
+    const seaSunReflectGeo = new THREE.PlaneGeometry(34, 210);
+    seaSunReflectGeo.rotateX(-Math.PI / 2);
+    const seaSunReflectMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const seaSunReflectMesh = new THREE.Mesh(seaSunReflectGeo, seaSunReflectMat);
+    seaSunReflectMesh.position.set(76, -1.42, -125);
+    scene.add(seaSunReflectMesh);
+
+    const hemiLight = new THREE.HemisphereLight(0xfde68a, 0x1e293b, 0.95);
     scene.add(hemiLight);
 
     const sunLight = new THREE.DirectionalLight(0xffcf99, 2.45);
@@ -708,9 +996,14 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     sunLight.shadow.camera.bottom = -22;
     scene.add(sunLight);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.85);
+    const rimLight = new THREE.DirectionalLight(0xf59e0b, 1.05);
     rimLight.position.set(-22, 12, 20);
     scene.add(rimLight);
+
+    // Rhythmic overhead sodium-vapor streetlamp light pool that sweeps over bike at Midnight NH-66
+    const overheadLampPointLight = new THREE.PointLight(0xffa726, 0, 28, 1.4);
+    overheadLampPointLight.position.set(0, 7.2, 0);
+    scene.add(overheadLampPointLight);
 
     // 3. Procedural Textures, Toon Gradient, Console Renderer & 3D Track
     const textures = createProceduralTextureLibrary(renderer);
@@ -719,7 +1012,15 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const track = createDynamicTrackSystem(textures);
     scene.add(track.group);
 
-    // 4. Shared Cel-Shaded Materials for POV Cockpit, Bike & Traffic Vehicles
+    // Locate track asphalt MeshStandardMaterial so Monsoon Downpour can drop roughness to 0.14
+    let asphaltMat: THREE.MeshStandardMaterial | null = null;
+    track.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.receiveShadow && obj.material instanceof THREE.MeshStandardMaterial) {
+        asphaltMat = obj.material;
+      }
+    });
+
+    // 4. Shared Cel-Shaded Materials
     const inkOutlineMat = new THREE.MeshBasicMaterial({
       color: 0x09090b,
       side: THREE.BackSide,
@@ -772,7 +1073,39 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       gradientMap: toonGrad,
     });
 
-    // 5. 3D Articulated Motorcycle Rig
+    // 5. Midnight NH-66 / Monsoon Sodium-Vapor Streetlamp Poles, Lanterns & Road Pools (every 45m)
+    const lampPoleGeo = new THREE.CylinderGeometry(0.09, 0.13, 7.6, 8);
+    const lampArmGeo = new THREE.BoxGeometry(2.6, 0.12, 0.12);
+    const lampHeadGeo = new THREE.BoxGeometry(0.65, 0.16, 0.34);
+    const lampPoolGeo = new THREE.PlaneGeometry(7.8, 12.5);
+    lampPoolGeo.rotateX(-Math.PI / 2);
+
+    const lampPoleMat = new THREE.MeshToonMaterial({ color: 0x334155, gradientMap: toonGrad });
+    const lampHeadMat = new THREE.MeshStandardMaterial({
+      color: 0xffb74d,
+      emissive: 0xff9800,
+      emissiveIntensity: 3.6,
+      roughness: 0.2,
+    });
+    const lampPoolMat = new THREE.MeshBasicMaterial({
+      color: 0xffa726,
+      transparent: true,
+      opacity: 0.18,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    const lampPoleInst = new THREE.InstancedMesh(lampPoleGeo, lampPoleMat, STREETLAMP_COUNT);
+    const lampArmInst = new THREE.InstancedMesh(lampArmGeo, lampPoleMat, STREETLAMP_COUNT);
+    const lampHeadInst = new THREE.InstancedMesh(lampHeadGeo, lampHeadMat, STREETLAMP_COUNT);
+    const lampPoolInst = new THREE.InstancedMesh(lampPoolGeo, lampPoolMat, STREETLAMP_COUNT);
+    lampPoleInst.frustumCulled = false;
+    lampArmInst.frustumCulled = false;
+    lampHeadInst.frustumCulled = false;
+    lampPoolInst.frustumCulled = false;
+    scene.add(lampPoleInst, lampArmInst, lampHeadInst, lampPoolInst);
+
+    // 6. 3D Articulated Motorcycle Rig + Volumetric Projector Headlight Cone
     const bikeRoot = new THREE.Group();
     scene.add(bikeRoot);
 
@@ -788,6 +1121,23 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     headlightTarget.position.set(0, 0.1, -34);
     bikePitchGroup.add(headlightSpot, headlightTarget);
     headlightSpot.target = headlightTarget;
+
+    // Volumetric 3D Bike Projector Headlight Cone (slicing forward in Midnight / Monsoon)
+    const beamConeGeo = new THREE.ConeGeometry(2.6, 22, 18, 1, true);
+    beamConeGeo.translate(0, -11, 0);
+    beamConeGeo.rotateX(Math.PI / 2);
+    const beamConeMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const beamConeMesh = new THREE.Mesh(beamConeGeo, beamConeMat);
+    beamConeMesh.position.set(0, 0.86, -1.32);
+    beamConeMesh.rotation.x = -0.04;
+    bikePitchGroup.add(beamConeMesh);
 
     // Modular Per-Bike 3D Chassis Container
     const exteriorHost = new THREE.Group();
@@ -1087,7 +1437,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     }
     povCockpitGroup.add(z900Housing);
 
-    // 6. Highway Traffic Pool & Cel-Shaded 3D Vehicle Mesh Pool (14 slots)
+    // 7. Highway Traffic Pool & Cel-Shaded 3D Vehicle Mesh Pool (14 slots)
     const trafficController = createTrafficPoolController();
     const trafficGroup = new THREE.Group();
     scene.add(trafficGroup);
@@ -1113,7 +1463,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       return built;
     };
 
-    // 7. GPU InstancedMesh: Alternating Red-and-White 3D Painted Rumble Curbs (±3.8m..±4.5m)
+    // 8. Alternating Red-and-White 3D Painted Rumble Curbs (±3.8m..±4.5m)
     const apexCurbGeo = new THREE.BoxGeometry(0.68, 0.065, 2.55);
     const apexCurbRedMat = new THREE.MeshToonMaterial({
       color: 0xdc2626,
@@ -1133,7 +1483,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     apexCurbWhiteInst.frustumCulled = false;
     scene.add(apexCurbRedInst, apexCurbWhiteInst);
 
-    // 8. GPU InstancedMesh: Twin Tire-Scrub Ribbons (Cam 2 / Cam 3 at deep lean > 34°)
+    // 9. Twin Tire-Scrub Ribbons
     const scrubGeo = new THREE.PlaneGeometry(0.16, 1.05);
     scrubGeo.rotateX(-Math.PI / 2);
     const scrubMat = new THREE.MeshBasicMaterial({
@@ -1151,12 +1501,12 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     let scrubCursor = 0;
     let scrubSpawnAccum = 0;
 
-    // 9. GPU InstancedMesh: Monsoon Wet Rain Streaks
-    const rainGeo = new THREE.BoxGeometry(0.012, 0.65, 0.012);
+    // 10. Monsoon Downpour GPU Instanced Rain Streaks
+    const rainGeo = new THREE.BoxGeometry(0.012, 0.72, 0.012);
     const rainMat = new THREE.MeshBasicMaterial({
       color: 0xbae6fd,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.48,
       depthWrite: false,
     });
     const rainInst = new THREE.InstancedMesh(rainGeo, rainMat, RAIN_COUNT);
@@ -1171,7 +1521,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       rainPos[i * 3 + 2] = -Math.random() * 34;
     }
 
-    // 10. GPU InstancedMesh: Rear Tire Slip Smoke Particles
+    // 11. Rear Tire Slip Smoke Particles
     const smokeGeo = new THREE.IcosahedronGeometry(0.16, 1);
     const smokeMat = new THREE.MeshBasicMaterial({
       color: 0xcbd5e1,
@@ -1187,20 +1537,20 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const smokePos = new Float32Array(SMOKE_COUNT * 3);
     let smokeCursor = 0;
 
-    // 11. Web Audio Curb Thrum + Doppler Near-Miss Whoosh + Dual-Tone Motorcycle Horn
+    // 12. Web Audio Curb Thrum + Doppler Near-Miss Whoosh + Dual-Tone Horn
     const roadAudio = createRoadEffectsAudio();
     hornAudioTriggerRef.current = () => {
       roadAudio.triggerMotorcycleHorn();
     };
 
-    // 12. HDR Post-Processing Composer
+    // 13. HDR Post-Processing Composer
     const composer = new EffectComposer(renderer, {
       frameBufferType: THREE.HalfFloatType,
     });
     const renderPass = new RenderPass(scene, camera);
     const bloomEffect = new BloomEffect({
-      intensity: 0.68,
-      luminanceThreshold: 0.72,
+      intensity: 0.72,
+      luminanceThreshold: 0.7,
       luminanceSmoothing: 0.24,
       mipmapBlur: true,
     });
@@ -1219,7 +1569,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     composer.addPass(renderPass);
     composer.addPass(effectPass);
 
-    // Pointer Drag handlers for Cam 4 (360° Free-Orbit)
+    // Pointer Drag handlers for Cam 4
     const domEl = renderer.domElement;
     const onPointerDown = (e: PointerEvent) => {
       if (configRef.current.cameraMode !== 'orbit') return;
@@ -1246,7 +1596,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         try {
           domEl.releasePointerCapture(e.pointerId);
         } catch {
-          // Ignore if already released
+          // Ignore
         }
       }
     };
@@ -1273,7 +1623,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       speedFxCanvasRef.current.height = height;
     }
 
-    // Scratch spline arrays to project traffic vehicles cleanly onto curving 3D road
+    // Scratch spline arrays to project traffic, streetlamps, and apex curbs
     const SPLINE_SAMPLES = 78;
     const SPLINE_STEP_M = 3.2;
     const SPLINE_BEHIND = 9;
@@ -1307,6 +1657,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
     let rafId = 0;
     let lastDashUpdateMs = 0;
+    let lastPbDomUpdateMs = 0;
+    let lastPbSaveMs = performance.now();
     let lastFrameMs = performance.now();
     let lastExhaustId = configRef.current.exhaust.id;
     let lastPresetId = '';
@@ -1317,6 +1669,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     let lastSeenPerfectShiftSeq = getSharedRevLimiterState().perfectShiftSeq;
     let perfectShiftFovTimerSec = 0;
     let nearMissToastTimerSec = 0;
+    let pbDirty = false;
     const startTs = performance.now();
 
     const animate = (now: number) => {
@@ -1329,12 +1682,16 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         exhaust: ex,
         routeId: rId,
         cameraMode: cam,
-        weather: curWeather,
         highBeamOn: curHighBeam,
         graphicsQuality: curQuality,
         gearIndex: curGear,
         manualInclinePct: manIncline,
       } = configRef.current;
+
+      const curWeather = atmosphereRef.current;
+      const isSunset = curWeather === 'golden-dusk';
+      const isMidnight = curWeather === 'night-touge';
+      const isMonsoon = curWeather === 'monsoon-wet';
 
       domEl.style.cursor =
         cam === 'orbit' ? (orbitRef.current.dragging ? 'grabbing' : 'grab') : 'default';
@@ -1386,7 +1743,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const ch = liveRefs.chassisRef.current;
       let lateralOffsetM = Number.isFinite(ch.lateralOffsetM) ? ch.lateralOffsetM : ch.laneOffsetM;
 
-      // Apply off-road gravel / rumble-curb rolling drag naturally to live forward speed
       if (ch.surfaceDragDecelMps2 > 0 && liveRefs.speedMpsRef.current > 0.5) {
         liveRefs.speedMpsRef.current = Math.max(
           0,
@@ -1394,7 +1750,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         );
       }
 
-      // Momentary [H] Horn / Pass-Flash timer
       hornFlashTimerRef.current = Math.max(0, hornFlashTimerRef.current - dt);
       const hornFlashActive = hornFlashTimerRef.current > 0;
 
@@ -1443,6 +1798,76 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const gttActive = liveRefs.gttActiveRef.current;
       const stallJolt = liveRefs.stallJoltActiveRef.current;
 
+      // Wet-grip physics touch in Monsoon Downpour (~12% earlier rear-tire scrub at >40° lean + full throttle)
+      const wetGripScrubWarning =
+        isMonsoon && Math.abs(ch.leanAngleDeg) > 40 && curThrottle > 0.72 && curSpeedKph > 45;
+
+      // Update Environmental Acoustics:
+      // 1) Ghat Cliff Wall OR Passing Bus/Lorry 28ms 1.4kHz Stereo Slapback (up to 18%)
+      let slapbackMix = rId === 'western-ghats' ? 0.14 : 0;
+      let slapbackPan = rId === 'western-ghats' ? -0.65 : 0;
+      for (let i = 0; i < MAX_TRAFFIC_VEHICLES; i++) {
+        const v = trafficOut.vehicles[i];
+        if (!v.active) continue;
+        if (v.archetype !== 'bus' && v.archetype !== 'lorry') continue;
+        const relD = Math.abs(v.distanceM - ch.distanceM);
+        const halfL = v.lengthM * 0.5;
+        const latDiff = v.lateralM - lateralOffsetM;
+        if (relD < halfL + 3.5 && Math.abs(latDiff) < 4.4) {
+          slapbackMix = 0.18;
+          slapbackPan = latDiff >= 0 ? 0.75 : -0.75;
+          break;
+        }
+      }
+      setEnvironmentalAcousticsState({
+        slapbackMix,
+        slapbackPan,
+        monsoonRainActive: isMonsoon,
+      });
+
+      // Update Session Summary / Personal Bests (localStorage persisted)
+      const pb = personalBestsRef.current;
+      if (curSpeedKph > pb.topSpeedKph) {
+        pb.topSpeedKph = curSpeedKph;
+        pbDirty = true;
+      }
+      if (
+        ch.time0To100Sec !== null &&
+        (pb.best0To100Sec === null || ch.time0To100Sec < pb.best0To100Sec)
+      ) {
+        pb.best0To100Sec = ch.time0To100Sec;
+        pbDirty = true;
+      }
+      if (trafficOut.flowMultiplier > pb.bestFlowStreak && trafficOut.nearMissCount > 0) {
+        pb.bestFlowStreak = trafficOut.flowMultiplier;
+        pbDirty = true;
+      }
+      if (curSpeedMps > 0.2) {
+        pb.totalDistanceKm += (curSpeedMps * dt) / 1000;
+        pbDirty = true;
+      }
+      if (now - lastPbDomUpdateMs >= 220) {
+        lastPbDomUpdateMs = now;
+        if (pbTopSpeedRef.current) {
+          pbTopSpeedRef.current.textContent = `${pb.topSpeedKph.toFixed(0)} km/h`;
+        }
+        if (pbZeroHundredRef.current) {
+          pbZeroHundredRef.current.textContent =
+            pb.best0To100Sec !== null ? `${pb.best0To100Sec.toFixed(2)}s` : '—';
+        }
+        if (pbFlowRef.current) {
+          pbFlowRef.current.textContent = pb.bestFlowStreak > 0 ? `x${pb.bestFlowStreak}` : '—';
+        }
+        if (pbDistRef.current) {
+          pbDistRef.current.textContent = `${pb.totalDistanceKm.toFixed(2)} km`;
+        }
+        if (pbDirty && now - lastPbSaveMs >= 2000) {
+          lastPbSaveMs = now;
+          pbDirty = false;
+          savePersonalBests(pb);
+        }
+      }
+
       const sharedLimiter = getSharedRevLimiterState();
       if (sharedLimiter.perfectShiftSeq !== lastSeenPerfectShiftSeq) {
         lastSeenPerfectShiftSeq = sharedLimiter.perfectShiftSeq;
@@ -1450,51 +1875,110 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       }
       perfectShiftFovTimerSec = Math.max(0, perfectShiftFovTimerSec - dt);
 
-      const routeProfile = getRouteProfile(rId);
       const routeSample = getRouteSampleAtDistance(rId, ch.distanceM, manIncline);
 
+      // Apply Live Atmosphere & Weather Cycle (Sky Dome, Lighting, Wet Asphalt Roughness 0.14)
       if (lastWeather !== curWeather) {
         lastWeather = curWeather;
         track.setWeather(curWeather);
+        skyDomeMat.map = isMidnight
+          ? skyTexMidnight
+          : isMonsoon
+            ? skyTexMonsoon
+            : skyTexSunset;
+        skyDomeMat.needsUpdate = true;
+
+        if (asphaltMat) {
+          if (isMonsoon) {
+            asphaltMat.roughness = 0.14;
+            asphaltMat.metalness = 0.44;
+            asphaltMat.bumpScale = 0.015;
+          } else if (isMidnight) {
+            asphaltMat.roughness = 0.72;
+            asphaltMat.metalness = 0.14;
+            asphaltMat.bumpScale = 0.04;
+          } else {
+            asphaltMat.roughness = 0.85;
+            asphaltMat.metalness = 0.08;
+            asphaltMat.bumpScale = 0.04;
+          }
+          asphaltMat.needsUpdate = true;
+        }
       }
 
-      const passFlashBoost = hornFlashActive ? 42 : 0;
-      if (curWeather === 'night-touge') {
-        (scene.background as THREE.Color).setHex(0x03060c);
+      seaSunReflectMesh.visible = isSunset && rId === 'malabar-nh66';
+      if (seaSunReflectMesh.visible) {
+        seaSunReflectMat.opacity = 0.28 + 0.08 * Math.sin(tSec * 2.4);
+      }
+
+      const highBeamBoostActive = curHighBeam || hornFlashActive;
+      const highBeamThrowMult = highBeamBoostActive ? 1.8 : 1.0;
+
+      if (isMidnight) {
+        (scene.background as THREE.Color).setHex(0x02040a);
         fog.color.setHex(0x050912);
-        fog.density = 0.0125;
-        sunLight.intensity = 0.25;
+        fog.density = 0.0115;
+        sunLight.intensity = 0.18;
         sunLight.color.setHex(0x64748b);
-        hemiLight.intensity = 0.28;
-        headlightSpot.intensity = (curHighBeam ? 48 : 26) + passFlashBoost;
-        headlightSpot.angle = curHighBeam || hornFlashActive ? Math.PI / 4.0 : Math.PI / 5.5;
-        headlightSpot.distance = curHighBeam || hornFlashActive ? 165 : 95;
-        headlightTarget.position.z = curHighBeam || hornFlashActive ? -60 : -30;
-      } else if (curWeather === 'monsoon-wet') {
-        (scene.background as THREE.Color).setHex(0x0b131d);
+        hemiLight.intensity = 0.22;
+        hemiLight.color.setHex(0x475569);
+        rimLight.color.setHex(0xffa726);
+        rimLight.intensity = 0.65;
+
+        headlightSpot.intensity = highBeamBoostActive ? 64 : 32;
+        headlightSpot.angle = highBeamBoostActive ? Math.PI / 4.0 : Math.PI / 5.4;
+        headlightSpot.distance = 95 * highBeamThrowMult;
+        headlightTarget.position.z = -32 * highBeamThrowMult;
+
+        beamConeMesh.visible = true;
+        beamConeMesh.scale.set(
+          highBeamBoostActive ? 1.25 : 1.0,
+          highBeamBoostActive ? 1.25 : 1.0,
+          highBeamThrowMult,
+        );
+        beamConeMat.opacity = highBeamBoostActive ? 0.16 : 0.095;
+      } else if (isMonsoon) {
+        (scene.background as THREE.Color).setHex(0x09111a);
         fog.color.setHex(0x13202e);
-        fog.density = 0.011;
-        sunLight.intensity = 1.15;
+        fog.density = 0.0105;
+        sunLight.intensity = 1.05;
         sunLight.color.setHex(0x93c5fd);
-        hemiLight.intensity = 0.72;
-        headlightSpot.intensity = (curHighBeam ? 28 : 14) + passFlashBoost;
-        headlightSpot.distance = curHighBeam || hornFlashActive ? 130 : 80;
-        headlightTarget.position.z = curHighBeam || hornFlashActive ? -48 : -26;
+        hemiLight.intensity = 0.68;
+        hemiLight.color.setHex(0x93c5fd);
+        rimLight.color.setHex(0x38bdf8);
+        rimLight.intensity = 0.9;
+
+        headlightSpot.intensity = highBeamBoostActive ? 36 : 16;
+        headlightSpot.distance = 80 * highBeamThrowMult;
+        headlightTarget.position.z = -28 * highBeamThrowMult;
+
+        beamConeMesh.visible = true;
+        beamConeMesh.scale.set(1.0, 1.0, highBeamBoostActive ? 1.45 : 0.85);
+        beamConeMat.opacity = highBeamBoostActive ? 0.1 : 0.045;
       } else {
-        (scene.background as THREE.Color).set(routeProfile.skyTopColor);
-        fog.color.set(routeProfile.skyBottomColor);
-        fog.density = 0.008;
-        sunLight.intensity = 2.45;
-        sunLight.color.setHex(0xffcf99);
-        hemiLight.intensity = 0.95;
-        headlightSpot.intensity = (curHighBeam ? 18 : 6) + passFlashBoost;
-        headlightSpot.distance = hornFlashActive ? 130 : 85;
-        headlightTarget.position.z = hornFlashActive ? -48 : -34;
+        // Malabar Sunset: warm saffron-gold rim-light across tank & chrome pipes
+        (scene.background as THREE.Color).setHex(0x161224);
+        fog.color.setHex(0x3a1e24);
+        fog.density = 0.0072;
+        sunLight.intensity = 2.65;
+        sunLight.color.setHex(0xf59e0b);
+        hemiLight.intensity = 0.96;
+        hemiLight.color.setHex(0xfde68a);
+        rimLight.color.setHex(0xfb923c);
+        rimLight.intensity = 1.25;
+
+        headlightSpot.intensity = highBeamBoostActive ? 28 : 7;
+        headlightSpot.distance = 85 * highBeamThrowMult;
+        headlightTarget.position.z = -34 * highBeamThrowMult;
+
+        beamConeMesh.visible = hornFlashActive;
+        beamConeMesh.scale.set(1.0, 1.0, 1.3);
+        beamConeMat.opacity = hornFlashActive ? 0.08 : 0;
       }
 
       track.update(ch.distanceM, rId, manIncline, tSec, curWeather);
 
-      // Integrate local road spline matching trackBuilder.ts for traffic & apex curbs
+      // Integrate local road spline
       spX[SPLINE_BEHIND] = 0;
       spY[SPLINE_BEHIND] = 0;
       spZ[SPLINE_BEHIND] = 0;
@@ -1538,10 +2022,81 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
+      // Midnight NH-66 & Monsoon Sodium-Vapor Streetlamps every 45m
+      const showLamps = isMidnight || isMonsoon;
+      lampPoleInst.visible = showLamps;
+      lampArmInst.visible = showLamps;
+      lampHeadInst.visible = showLamps;
+      lampPoolInst.visible = showLamps;
+      if (showLamps) {
+        lampPoolMat.opacity = isMonsoon ? 0.24 : 0.17;
+        const firstLampD =
+          Math.floor(Math.max(0, ch.distanceM - 20) / STREETLAMP_INTERVAL_M) *
+          STREETLAMP_INTERVAL_M;
+        let lampIdx = 0;
+        let nearestRelZ = 999;
+        for (let k = 0; k < STREETLAMP_COUNT; k++) {
+          const dLamp = firstLampD + k * STREETLAMP_INTERVAL_M;
+          const relD = dLamp - ch.distanceM;
+          if (relD < -22 || relD > 210) continue;
+
+          const side = k % 2 === 0 ? -1 : 1;
+          const yawL = sampleSplineAtRelDist(relD, side * 5.3, vehPosScratch);
+
+          // Pole
+          dummy.position.set(vehPosScratch.x, vehPosScratch.y + 3.8, vehPosScratch.z);
+          dummy.rotation.set(0, -yawL, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          lampPoleInst.setMatrixAt(lampIdx, dummy.matrix);
+
+          // Arm reaching inward over tarmac
+          sampleSplineAtRelDist(relD, side * 4.0, vehPosScratch);
+          dummy.position.set(vehPosScratch.x, vehPosScratch.y + 7.45, vehPosScratch.z);
+          dummy.rotation.set(0, -yawL, 0);
+          dummy.updateMatrix();
+          lampArmInst.setMatrixAt(lampIdx, dummy.matrix);
+
+          // Glowing sodium-vapor lantern head
+          sampleSplineAtRelDist(relD, side * 2.8, vehPosScratch);
+          dummy.position.set(vehPosScratch.x, vehPosScratch.y + 7.35, vehPosScratch.z);
+          dummy.rotation.set(0, -yawL, 0);
+          dummy.updateMatrix();
+          lampHeadInst.setMatrixAt(lampIdx, dummy.matrix);
+
+          // Warm amber road pool (elongated shimmer on wet tarmac in Monsoon)
+          sampleSplineAtRelDist(relD, side * 2.1, vehPosScratch);
+          dummy.position.set(vehPosScratch.x, vehPosScratch.y + 0.025, vehPosScratch.z);
+          dummy.rotation.set(0, -yawL, 0);
+          dummy.scale.set(1, 1, isMonsoon ? 1.55 : 1.0);
+          dummy.updateMatrix();
+          lampPoolInst.setMatrixAt(lampIdx, dummy.matrix);
+
+          if (Math.abs(relD) < Math.abs(nearestRelZ)) {
+            nearestRelZ = relD;
+            overheadLampPointLight.position.set(vehPosScratch.x, vehPosScratch.y + 7.0, vehPosScratch.z);
+          }
+
+          lampIdx++;
+        }
+        lampPoleInst.count = lampIdx;
+        lampArmInst.count = lampIdx;
+        lampHeadInst.count = lampIdx;
+        lampPoolInst.count = lampIdx;
+        lampPoleInst.instanceMatrix.needsUpdate = true;
+        lampArmInst.instanceMatrix.needsUpdate = true;
+        lampHeadInst.instanceMatrix.needsUpdate = true;
+        lampPoolInst.instanceMatrix.needsUpdate = true;
+
+        const proximityFade = Math.max(0, 1 - Math.abs(nearestRelZ) / 24);
+        overheadLampPointLight.intensity = proximityFade * (isMidnight ? 26 : 14);
+      } else {
+        overheadLampPointLight.intensity = 0;
+      }
+
       // Update Cel-Shaded 3D Highway Traffic Pool
       const blinkerOn = Math.sin(tSec * Math.PI * 2 * 2.4) > 0;
-      const headlightNightGlow =
-        curWeather === 'night-touge' ? 4.4 : curWeather === 'monsoon-wet' ? 2.8 : 2.1;
+      const headlightNightGlow = isMidnight ? 4.8 : isMonsoon ? 3.2 : 2.1;
 
       for (let i = 0; i < MAX_TRAFFIC_VEHICLES; i++) {
         const v = trafficOut.vehicles[i];
@@ -1558,15 +2113,41 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         slotMesh.root.position.copy(vehPosScratch);
         slotMesh.root.rotation.set(0, -yawAtVeh + (v.oncoming ? Math.PI : 0), 0);
 
-        // HDR Bloom tail/brake lights, oncoming headlights & blinking amber turn indicators
-        slotMesh.tailLightMat.emissiveIntensity = v.braking ? 4.8 : 1.9;
+        slotMesh.tailLightMat.emissiveIntensity = v.braking ? 5.2 : isMidnight ? 2.6 : 1.9;
         slotMesh.headlightMat.emissiveIntensity = v.oncoming ? headlightNightGlow : 1.1;
         slotMesh.leftBlinkerMat.emissiveIntensity =
-          v.turnSignal === -1 && blinkerOn ? 4.4 : 0.12;
+          v.turnSignal === -1 && blinkerOn ? 4.6 : 0.12;
         slotMesh.rightBlinkerMat.emissiveIntensity =
-          v.turnSignal === 1 && blinkerOn ? 4.4 : 0.12;
+          v.turnSignal === 1 && blinkerOn ? 4.6 : 0.12;
 
-        // Subtle aerodynamic slipstream vortex ribbons off rear corners of drafted bus/truck/SUV
+        // Midnight NH-66 crisp red tail-light trails
+        const showTrails = isMidnight && !v.oncoming;
+        slotMesh.tailTrailLeft.visible = showTrails;
+        slotMesh.tailTrailRight.visible = showTrails;
+        if (showTrails) {
+          const trailScaleZ = 0.75 + (v.braking ? 0.55 : 0) + Math.min(0.9, Math.abs(curSpeedMps) * 0.025);
+          slotMesh.tailTrailLeft.scale.set(1, 1, trailScaleZ);
+          slotMesh.tailTrailRight.scale.set(1, 1, trailScaleZ);
+          slotMesh.tailTrailMat.opacity = v.braking ? 0.48 : 0.28;
+        }
+
+        // Monsoon Downpour wet-tarmac vertical specular shimmer under brake lights & blinkers
+        slotMesh.wetShimmerMesh.visible = isMonsoon;
+        if (isMonsoon) {
+          const shimmerPulse = 0.8 + 0.2 * Math.sin(tSec * 18 + i);
+          if (v.turnSignal !== 0 && blinkerOn) {
+            slotMesh.wetShimmerMat.color.setHex(0xf59e0b);
+            slotMesh.wetShimmerMat.opacity = 0.34 * shimmerPulse;
+          } else if (v.oncoming) {
+            slotMesh.wetShimmerMat.color.setHex(0xe0f2fe);
+            slotMesh.wetShimmerMat.opacity = 0.3 * shimmerPulse;
+          } else {
+            slotMesh.wetShimmerMat.color.setHex(0xef4444);
+            slotMesh.wetShimmerMat.opacity = (v.braking ? 0.42 : 0.22) * shimmerPulse;
+          }
+        }
+
+        // Aerodynamic slipstream vortex ribbons off rear corners
         if (slotMesh.vortexLeft && slotMesh.vortexRight && slotMesh.vortexMat) {
           const isDraftTarget =
             trafficOut.inSlipstream && trafficOut.slipstreamVehicleId === v.id;
@@ -1579,7 +2160,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
-      // Update alternating Red-and-White 3D Painted Rumble Curbs along ±4.14m corner apexes/shoulders
+      // Alternating Red-and-White 3D Painted Rumble Curbs
       let redCount = 0;
       let whiteCount = 0;
       const curbStepM = 2.6;
@@ -1639,8 +2220,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           (targetDiscGlow - activeBikeRig.brakeDiscMaterial.emissiveIntensity) * Math.min(1, dt * 6);
 
         activeBikeRig.tailLightMaterial.emissiveIntensity = brakeHeld ? 4.8 : 1.6;
-        activeBikeRig.headlightMaterial.emissiveIntensity =
-          curHighBeam || hornFlashActive ? 5.2 : 2.2;
+        activeBikeRig.headlightMaterial.emissiveIntensity = highBeamBoostActive ? 5.2 : 2.2;
 
         const heatGlow = Math.max(0, Math.min(1, (curRpm - 4000) / 5500));
         for (const cMat of activeBikeRig.exhaustCanisterMaterials) {
@@ -1664,7 +2244,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       bikeLeanGroup.rotation.z = (-ch.leanAngleDeg * Math.PI) / 180;
       bikePitchGroup.rotation.x = (ch.pitchAngleDeg * Math.PI) / 180;
 
-      // Tactile 24 Hz Curb Shake + Engine Stress Vibration on 3D Handlebars & Camera
       const isLugging = curRunState === 'RUNNING' && luggingPct > 35;
       const isHighBuzz = curRunState === 'RUNNING' && pistonSpeedMps > 18;
       let vibX = 0;
@@ -1732,24 +2311,23 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         });
       }
 
-      // Monsoon Wet GPU Instanced Rain Streaks
-      const rainOn = curWeather === 'monsoon-wet';
-      rainInst.visible = rainOn;
-      if (rainOn) {
-        const rainPitchTilt = Math.min(1.15, Math.abs(curSpeedMps) * 0.032);
-        const dropSpeedZ = Math.max(10, Math.abs(curSpeedMps) * 1.15);
+      // Monsoon Downpour angled GPU rain streaks pitching dynamically toward camera based on v_mps
+      rainInst.visible = isMonsoon;
+      if (isMonsoon) {
+        const rainPitchTilt = Math.min(1.25, 0.14 + Math.abs(curSpeedMps) * 0.034);
+        const dropSpeedZ = Math.max(12, Math.abs(curSpeedMps) * 1.2);
         for (let i = 0; i < RAIN_COUNT; i++) {
           const i3 = i * 3;
-          rainPos[i3 + 1] -= 19 * dt;
+          rainPos[i3 + 1] -= 21 * dt;
           rainPos[i3 + 2] += dropSpeedZ * dt;
           if (rainPos[i3 + 1] < 0 || rainPos[i3 + 2] > 4) {
             rainPos[i3] = lateralOffsetM + (Math.random() - 0.5) * 18;
             rainPos[i3 + 1] = 5 + Math.random() * 5;
-            rainPos[i3 + 2] = -2 - Math.random() * 32;
+            rainPos[i3 + 2] = -2 - Math.random() * 34;
           }
           dummy.position.set(rainPos[i3], rainPos[i3 + 1], rainPos[i3 + 2]);
           dummy.rotation.set(rainPitchTilt, 0, 0);
-          dummy.scale.set(1, 1 + rainPitchTilt * 0.7, 1);
+          dummy.scale.set(1, 1 + rainPitchTilt * 0.75, 1);
           dummy.updateMatrix();
           rainInst.setMatrixAt(i, dummy.matrix);
         }
@@ -1757,7 +2335,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       }
 
       // Rear Tire Smoke Slip Particles
-      const emitSmoke = (ch.rearWheelSpinning || ch.rearWheelHop) && cam !== 'pov';
+      const emitSmoke = (ch.rearWheelSpinning || ch.rearWheelHop || wetGripScrubWarning) && cam !== 'pov';
       if (emitSmoke) {
         const idx = smokeCursor % SMOKE_COUNT;
         smokeCursor++;
@@ -1784,10 +2362,11 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       smokeInst.count = activeSmoke;
       smokeInst.instanceMatrix.needsUpdate = true;
 
-      // Twin Tire-Scrub Ribbons in Cam 2 / Cam 3 at deep lean angles (> 34°)
+      // Twin Tire-Scrub Ribbons (12% earlier threshold in Monsoon wet grip: >30° vs >34°)
+      const scrubLeanThresholdDeg = isMonsoon ? 30 : 34;
       const showScrubs = (cam === 'side' || cam === 'chase') && Math.abs(curSpeedKph) > 25;
       scrubInst.visible = showScrubs;
-      if (showScrubs && Math.abs(ch.leanAngleDeg) > 34) {
+      if (showScrubs && Math.abs(ch.leanAngleDeg) > scrubLeanThresholdDeg) {
         scrubSpawnAccum += dt;
         if (scrubSpawnAccum >= 0.032) {
           scrubSpawnAccum = 0;
@@ -1823,7 +2402,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       scrubInst.count = activeScrubs;
       scrubInst.instanceMatrix.needsUpdate = true;
 
-      // Dynamic FOV Tunnel Warp: 60° (0 km/h) -> 85° (180 km/h) + 2.5° Perfect Shift Punch (350ms)
+      // Dynamic FOV Tunnel Warp: 60° -> 85° + 2.5° Perfect Shift Punch
       const speedNorm = Math.max(0, Math.min(1, Math.abs(curSpeedKph) / 180));
       const buffetAmp =
         Math.abs(curSpeedKph) > 130
@@ -1922,6 +2501,25 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.lookAt(targetX, targetY, targetZ);
       }
 
+      // Keep sky dome centered on camera
+      skyDomeMesh.position.copy(camera.position);
+
+      // Update Top-Center Blind-Spot & Rear Proximity Radar Pill (Cam 1 POV when Traffic != Off)
+      const radarCanvas = radarCanvasRef.current;
+      if (radarCanvas) {
+        const showRadar = cam === 'pov' && trafficModeRef.current !== 'off';
+        radarCanvas.style.display = showRadar ? 'block' : 'none';
+        if (showRadar) {
+          drawProximityRadarCanvas(
+            radarCanvas,
+            trafficOut.vehicles,
+            ch.distanceM,
+            lateralOffsetM,
+            tSec,
+          );
+        }
+      }
+
       // Comic / Anime Radial Speed-Streak Lines (>110 km/h)
       const fxCanvas = speedFxCanvasRef.current;
       if (fxCanvas) {
@@ -1954,7 +2552,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
-      // Direct DOM updates for cockpit toast pills & HUD cues (zero React re-renders)
+      // Direct DOM updates for cockpit toast pills & HUD cues
       if (perfectShiftToastRef.current) {
         const showPerfect =
           sharedLimiter.lastShiftGrade === 'PERFECT' && sharedLimiter.lastShiftGradeTimerSec > 0;
@@ -1992,6 +2590,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           msg = '360° ORBIT CAM — DRAG TO INSPECT BIKE (LOCK [L] TO ROLL)';
         } else if (trafficOut.scrapeAlertActive) {
           msg = 'CLOSE SCRAPE — STREAK RESET';
+        } else if (wetGripScrubWarning) {
+          msg = 'WET TARMAC — REAR TIRE SCRUB AT EXTREME LEAN';
         } else if (ch.loopOutWarning) {
           msg = 'LOOP-OUT (>55°) — EASE [W] / TAP BRAKE [S]';
         } else if (ch.frontWheelOffGround) {
@@ -2024,6 +2624,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
+      savePersonalBests(personalBestsRef.current);
+      setEnvironmentalAcousticsState({ slapbackMix: 0, slapbackPan: 0, monsoonRainActive: false });
       hornAudioTriggerRef.current = null;
       domEl.removeEventListener('pointerdown', onPointerDown);
       domEl.removeEventListener('pointermove', onPointerMove);
@@ -2043,6 +2645,25 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       consoleRenderer.dispose();
       toonGrad.dispose();
       textures.dispose();
+
+      skyTexSunset.dispose();
+      skyTexMidnight.dispose();
+      skyTexMonsoon.dispose();
+      skyDomeGeo.dispose();
+      skyDomeMat.dispose();
+      seaSunReflectGeo.dispose();
+      seaSunReflectMat.dispose();
+
+      lampPoleGeo.dispose();
+      lampArmGeo.dispose();
+      lampHeadGeo.dispose();
+      lampPoolGeo.dispose();
+      lampPoleMat.dispose();
+      lampHeadMat.dispose();
+      lampPoolMat.dispose();
+
+      beamConeGeo.dispose();
+      beamConeMat.dispose();
 
       inkOutlineMat.dispose();
       chromeToonMat.dispose();
@@ -2088,7 +2709,74 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       <div ref={containerRef} className="webgl-canvas-mount" />
       <canvas ref={speedFxCanvasRef} className="speed-lines-overlay" />
 
-      {/* Top-Right Compact Traffic Toggle & [H] Horn / Pass-Flash Controls */}
+      {/* Top-Left Collapsible Ride Telemetry / Personal Best Ticker */}
+      <div
+        style={{
+          position: 'absolute',
+          top: '10px',
+          left: '12px',
+          zIndex: 14,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          gap: '5px',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setBestsOpen((v) => !v)}
+          style={{
+            borderRadius: '7px',
+            padding: '4px 9px',
+            fontSize: '10px',
+            fontWeight: 800,
+            cursor: 'pointer',
+            background: 'rgba(9, 13, 20, 0.88)',
+            border: '1px solid rgba(148, 163, 184, 0.34)',
+            color: '#e2e8f0',
+            letterSpacing: '0.05em',
+          }}
+        >
+          {bestsOpen ? 'BESTS ▴' : 'BESTS ▾'}
+        </button>
+        <div
+          style={{
+            display: bestsOpen ? 'grid' : 'none',
+            gridTemplateColumns: 'auto auto',
+            gap: '3px 12px',
+            padding: '7px 10px',
+            borderRadius: '8px',
+            background: 'rgba(9, 13, 20, 0.9)',
+            border: '1px solid rgba(148, 163, 184, 0.28)',
+            fontSize: '10px',
+            color: '#94a3b8',
+          }}
+        >
+          <span>TOP SPEED</span>
+          <span ref={pbTopSpeedRef} style={{ color: '#f8fafc', fontWeight: 800, textAlign: 'right' }}>
+            {personalBestsRef.current.topSpeedKph.toFixed(0)} km/h
+          </span>
+          <span>BEST 0–100</span>
+          <span ref={pbZeroHundredRef} style={{ color: '#fde68a', fontWeight: 800, textAlign: 'right' }}>
+            {personalBestsRef.current.best0To100Sec !== null
+              ? `${personalBestsRef.current.best0To100Sec.toFixed(2)}s`
+              : '—'}
+          </span>
+          <span>BEST FLOW</span>
+          <span ref={pbFlowRef} style={{ color: '#6ee7b7', fontWeight: 800, textAlign: 'right' }}>
+            {personalBestsRef.current.bestFlowStreak > 0
+              ? `x${personalBestsRef.current.bestFlowStreak}`
+              : '—'}
+          </span>
+          <span>DISTANCE</span>
+          <span ref={pbDistRef} style={{ color: '#bae6fd', fontWeight: 800, textAlign: 'right' }}>
+            {personalBestsRef.current.totalDistanceKm.toFixed(2)} km
+          </span>
+        </div>
+      </div>
+
+      {/* Top-Right Compact Atmosphere Switcher, Traffic Toggle & [H] Horn / Pass-Flash */}
       <div
         style={{
           position: 'absolute',
@@ -2096,22 +2784,21 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           right: '12px',
           zIndex: 14,
           display: 'flex',
-          alignItems: 'center',
-          gap: '6px',
-          flexWrap: 'wrap',
-          justifyContent: 'flex-end',
+          flexDirection: 'column',
+          alignItems: 'flex-end',
+          gap: '5px',
         }}
       >
         <div
           role="group"
-          aria-label="Highway Traffic Density"
+          aria-label="Atmosphere and Weather Cycle"
           style={{
             display: 'inline-flex',
             alignItems: 'center',
             gap: '2px',
             padding: '2px',
             borderRadius: '7px',
-            background: 'rgba(9, 13, 20, 0.86)',
+            background: 'rgba(9, 13, 20, 0.88)',
             border: '1px solid rgba(148, 163, 184, 0.28)',
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
           }}
@@ -2124,15 +2811,15 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
               padding: '0 6px',
             }}
           >
-            Traffic:
+            Atmosphere:
           </span>
-          {TRAFFIC_MODE_OPTIONS.map((opt) => {
-            const active = trafficMode === opt.id;
+          {ATMOSPHERE_OPTIONS.map((opt) => {
+            const active = atmosphere === opt.id;
             return (
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setTrafficMode(opt.id)}
+                onClick={() => setAtmosphere(opt.id)}
                 style={{
                   border: 'none',
                   borderRadius: '5px',
@@ -2140,8 +2827,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
                   fontSize: '10px',
                   fontWeight: 800,
                   cursor: 'pointer',
-                  background: active ? '#f59e0b' : 'transparent',
-                  color: active ? '#090d16' : '#cbd5e1',
+                  background: active ? '#38bdf8' : 'transparent',
+                  color: active ? '#06131c' : '#cbd5e1',
                 }}
               >
                 {opt.label}
@@ -2150,136 +2837,216 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           })}
         </div>
 
-        <button
-          type="button"
-          onPointerDown={triggerHornPass}
-          title="Flash High-Beam & Dual-Tone Horn [H] to make fast-lane cars yield"
+        <div
           style={{
-            borderRadius: '7px',
-            padding: '4px 9px',
-            fontSize: '10px',
-            fontWeight: 800,
-            cursor: 'pointer',
-            background: 'rgba(15, 23, 42, 0.88)',
-            border: '1px solid rgba(250, 204, 21, 0.5)',
-            color: '#fde68a',
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            flexWrap: 'wrap',
+            justifyContent: 'flex-end',
           }}
         >
-          [H] Horn / Pass
-        </button>
+          <div
+            role="group"
+            aria-label="Highway Traffic Density"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '2px',
+              padding: '2px',
+              borderRadius: '7px',
+              background: 'rgba(9, 13, 20, 0.86)',
+              border: '1px solid rgba(148, 163, 184, 0.28)',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            }}
+          >
+            <span
+              style={{
+                fontSize: '10px',
+                fontWeight: 700,
+                color: '#94a3b8',
+                padding: '0 6px',
+              }}
+            >
+              Traffic:
+            </span>
+            {TRAFFIC_MODE_OPTIONS.map((opt) => {
+              const active = trafficMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setTrafficMode(opt.id)}
+                  style={{
+                    border: 'none',
+                    borderRadius: '5px',
+                    padding: '3px 7px',
+                    fontSize: '10px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    background: active ? '#f59e0b' : 'transparent',
+                    color: active ? '#090d16' : '#cbd5e1',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onPointerDown={triggerHornPass}
+            title="Flash High-Beam & Dual-Tone Horn [H] to make fast-lane cars yield"
+            style={{
+              borderRadius: '7px',
+              padding: '4px 9px',
+              fontSize: '10px',
+              fontWeight: 800,
+              cursor: 'pointer',
+              background: 'rgba(15, 23, 42, 0.88)',
+              border: '1px solid rgba(250, 204, 21, 0.5)',
+              color: '#fde68a',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            }}
+          >
+            [H] Horn / Pass
+          </button>
+        </div>
       </div>
 
-      {/* Top-Center Live Flow, Slipstream, Near-Miss, Perfect Shift & Apex Carve HUD Pills */}
+      {/* Top-Center Rear & Blind-Spot Proximity Radar Strip (Cam 1 POV) + Live Flow HUD Pills */}
       <div
         style={{
           position: 'absolute',
-          top: '12px',
+          top: '10px',
           left: '50%',
           transform: 'translateX(-50%)',
           display: 'flex',
-          gap: '7px',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: '6px',
           zIndex: 13,
           pointerEvents: 'none',
-          flexWrap: 'wrap',
-          justifyContent: 'center',
-          maxWidth: '58%',
+          maxWidth: '52%',
         }}
       >
-        <div
-          ref={slipstreamPillRef}
+        <canvas
+          ref={radarCanvasRef}
+          width={220}
+          height={44}
+          aria-label="Rear and Blind-Spot Proximity Radar"
           style={{
             display: 'none',
-            alignItems: 'center',
-            padding: '4px 11px',
-            borderRadius: '999px',
-            background: 'rgba(7, 20, 32, 0.9)',
-            border: '1.5px solid #38bdf8',
-            color: '#e0f2fe',
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-            fontSize: '11px',
-            fontWeight: 800,
-            letterSpacing: '0.05em',
-            boxShadow: '0 0 14px rgba(56, 189, 248, 0.42)',
+            width: '220px',
+            height: '44px',
+            borderRadius: '22px',
           }}
-        >
-          SLIPSTREAM -35% DRAG
-        </div>
+        />
+
         <div
-          ref={flowStreakPillRef}
           style={{
-            display: 'none',
-            alignItems: 'center',
-            padding: '4px 11px',
-            borderRadius: '999px',
-            background: 'rgba(24, 16, 6, 0.9)',
-            border: '1.5px solid #f59e0b',
-            color: '#fef08a',
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-            fontSize: '11px',
-            fontWeight: 800,
-            letterSpacing: '0.06em',
-            boxShadow: '0 0 12px rgba(245, 158, 11, 0.36)',
+            display: 'flex',
+            gap: '7px',
+            flexWrap: 'wrap',
+            justifyContent: 'center',
           }}
         >
-          FLOW x1
-        </div>
-        <div
-          ref={nearMissToastRef}
-          style={{
-            display: 'none',
-            alignItems: 'center',
-            padding: '4px 11px',
-            borderRadius: '999px',
-            background: 'rgba(22, 10, 36, 0.9)',
-            border: '1.5px solid #a855f7',
-            color: '#f3e8ff',
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-            fontSize: '11px',
-            fontWeight: 800,
-            letterSpacing: '0.06em',
-            boxShadow: '0 0 14px rgba(168, 85, 247, 0.45)',
-          }}
-        >
-          NEAR MISS ⚡
-        </div>
-        <div
-          ref={perfectShiftToastRef}
-          style={{
-            display: 'none',
-            alignItems: 'center',
-            padding: '4px 11px',
-            borderRadius: '999px',
-            background: 'rgba(6, 20, 14, 0.88)',
-            border: '1.5px solid #10b981',
-            color: '#fde68a',
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-            fontSize: '11px',
-            fontWeight: 800,
-            letterSpacing: '0.06em',
-            boxShadow: '0 0 14px rgba(16, 185, 129, 0.38)',
-          }}
-        >
-          PERFECT SHIFT ⚡
-        </div>
-        <div
-          ref={apexCarveToastRef}
-          style={{
-            display: 'none',
-            alignItems: 'center',
-            padding: '4px 11px',
-            borderRadius: '999px',
-            background: 'rgba(8, 22, 34, 0.86)',
-            border: '1.5px solid #38bdf8',
-            color: '#bae6fd',
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-            fontSize: '11px',
-            fontWeight: 800,
-            letterSpacing: '0.06em',
-            boxShadow: '0 0 12px rgba(56, 189, 248, 0.32)',
-          }}
-        >
-          APEX CARVE
+          <div
+            ref={slipstreamPillRef}
+            style={{
+              display: 'none',
+              alignItems: 'center',
+              padding: '4px 11px',
+              borderRadius: '999px',
+              background: 'rgba(7, 20, 32, 0.9)',
+              border: '1.5px solid #38bdf8',
+              color: '#e0f2fe',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontSize: '11px',
+              fontWeight: 800,
+              letterSpacing: '0.05em',
+              boxShadow: '0 0 14px rgba(56, 189, 248, 0.42)',
+            }}
+          >
+            SLIPSTREAM -35% DRAG
+          </div>
+          <div
+            ref={flowStreakPillRef}
+            style={{
+              display: 'none',
+              alignItems: 'center',
+              padding: '4px 11px',
+              borderRadius: '999px',
+              background: 'rgba(24, 16, 6, 0.9)',
+              border: '1.5px solid #f59e0b',
+              color: '#fef08a',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontSize: '11px',
+              fontWeight: 800,
+              letterSpacing: '0.06em',
+              boxShadow: '0 0 12px rgba(245, 158, 11, 0.36)',
+            }}
+          >
+            FLOW x1
+          </div>
+          <div
+            ref={nearMissToastRef}
+            style={{
+              display: 'none',
+              alignItems: 'center',
+              padding: '4px 11px',
+              borderRadius: '999px',
+              background: 'rgba(22, 10, 36, 0.9)',
+              border: '1.5px solid #a855f7',
+              color: '#f3e8ff',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontSize: '11px',
+              fontWeight: 800,
+              letterSpacing: '0.06em',
+              boxShadow: '0 0 14px rgba(168, 85, 247, 0.45)',
+            }}
+          >
+            NEAR MISS ⚡
+          </div>
+          <div
+            ref={perfectShiftToastRef}
+            style={{
+              display: 'none',
+              alignItems: 'center',
+              padding: '4px 11px',
+              borderRadius: '999px',
+              background: 'rgba(6, 20, 14, 0.88)',
+              border: '1.5px solid #10b981',
+              color: '#fde68a',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontSize: '11px',
+              fontWeight: 800,
+              letterSpacing: '0.06em',
+              boxShadow: '0 0 14px rgba(16, 185, 129, 0.38)',
+            }}
+          >
+            PERFECT SHIFT ⚡
+          </div>
+          <div
+            ref={apexCarveToastRef}
+            style={{
+              display: 'none',
+              alignItems: 'center',
+              padding: '4px 11px',
+              borderRadius: '999px',
+              background: 'rgba(8, 22, 34, 0.86)',
+              border: '1.5px solid #38bdf8',
+              color: '#bae6fd',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontSize: '11px',
+              fontWeight: 800,
+              letterSpacing: '0.06em',
+              boxShadow: '0 0 12px rgba(56, 189, 248, 0.32)',
+            }}
+          >
+            APEX CARVE
+          </div>
         </div>
       </div>
 

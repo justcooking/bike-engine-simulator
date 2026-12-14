@@ -1,4 +1,4 @@
-import type { EnginePreset, RevLimiterMode } from '../data/engines';
+import type { EnginePreset, RevLimiterStyle } from '../data/engines';
 import {
   computeSoundPressureDba,
   EXHAUST_PROFILES,
@@ -12,10 +12,17 @@ export type DrivetrainMode = 'FREE_REV' | 'ROAD_DYNO';
 
 export type EngineRunState = 'OFF' | 'CRANKING' | 'RUNNING' | 'STALLED';
 
+export type ShiftGrade = 'PERFECT' | 'EARLY' | 'LIMITER';
+
 export interface SharedRevLimiterState {
   presetId: string;
   ecuCutActive: boolean;
-  mode: RevLimiterMode;
+  style: RevLimiterStyle;
+  lastThrottle: number;
+  limiterDwellSec: number;
+  lastShiftGrade: ShiftGrade | null;
+  lastShiftGradeTimerSec: number;
+  perfectShiftSeq: number;
 }
 
 export interface SprocketMod {
@@ -69,6 +76,8 @@ export interface DrivetrainStepOutput {
   slipperClutchActive: boolean;
   gttActive: boolean;
   ecuCutActive: boolean;
+  lastShiftGrade: ShiftGrade | null;
+  lastShiftGradeTimerSec: number;
   starterInterlockBlocked: boolean;
   stallEventOccurred: boolean;
   kickbackAngleDeg: number;
@@ -95,6 +104,7 @@ export interface GearShiftResult {
   slipperActiveTimerSec: number;
   rpm: number;
   runState: EngineRunState;
+  shiftGrade: ShiftGrade | null;
 }
 
 const GRAVITY = 9.81;
@@ -102,7 +112,12 @@ const AIR_DENSITY = 1.225;
 const DRIVETRAIN_EFFICIENCY = 0.92;
 const STALL_RPM_THRESHOLD = 780;
 const GTT_HARD_BRAKE_STALL_RPM = 650;
-const SHIFT_CUT_DURATION_SEC = 0.075; // 75ms quickshift cut
+const SHIFT_CUT_DURATION_SEC = 0.09; // 90ms standard shift interruption
+const PERFECT_SHIFT_CUT_DURATION_SEC = 0.045; // 45ms crisp quickshift cut
+const PERFECT_SHIFT_MIN_THROTTLE = 0.5;
+const PERFECT_SHIFT_WINDOW_BELOW_SOFT_RPM = 650;
+const PERFECT_SHIFT_MAX_LIMITER_DWELL_SEC = 0.3; // 300ms max dwell on limiter
+const SHIFT_GRADE_DISPLAY_SEC = 1.2;
 const SLIPPER_FEEDBACK_DURATION_SEC = 0.22;
 const STARTER_CRANK_TARGET_RPM = 390;
 const STARTER_CATCH_SEC = 0.45;
@@ -113,7 +128,12 @@ const RAD_PER_SEC_TO_RPM = 60 / (2 * Math.PI);
 let sharedRevLimiterState: SharedRevLimiterState = {
   presetId: '',
   ecuCutActive: false,
-  mode: 'single',
+  style: 'single',
+  lastThrottle: 0,
+  limiterDwellSec: 0,
+  lastShiftGrade: null,
+  lastShiftGradeTimerSec: 0,
+  perfectShiftSeq: 0,
 };
 
 export function getSharedRevLimiterState(): Readonly<SharedRevLimiterState> {
@@ -124,7 +144,12 @@ export function resetSharedRevLimiterState(): void {
   sharedRevLimiterState = {
     presetId: '',
     ecuCutActive: false,
-    mode: 'single',
+    style: 'single',
+    lastThrottle: 0,
+    limiterDwellSec: 0,
+    lastShiftGrade: null,
+    lastShiftGradeTimerSec: 0,
+    perfectShiftSeq: 0,
   };
 }
 
@@ -238,16 +263,16 @@ function evaluateEcuLimiterHysteresis(
   }
 
   const { hardCutRpm, hysteresisRpm } = preset.revLimiter;
-  const reEngageRpm = hardCutRpm - hysteresisRpm;
+  const unlatchRpm = hardCutRpm - hysteresisRpm;
 
   if (prevEcuCutActive) {
-    if (rpm <= reEngageRpm || throttle <= 0.05) {
+    if (rpm <= unlatchRpm || throttle < 0.05) {
       return false;
     }
     return true;
   }
 
-  return rpm >= hardCutRpm && throttle > 0.08;
+  return rpm >= hardCutRpm && throttle >= 0.05;
 }
 
 export function applyGearShift(
@@ -258,6 +283,7 @@ export function applyGearShift(
   currentSpeedMps: number,
   sprocketMod: SprocketMod,
   runState: EngineRunState,
+  currentThrottle?: number,
 ): GearShiftResult {
   const maxGear = preset.transmission.gears.length;
   const nextGear = clamp(Math.round(targetGearIndex), 0, maxGear);
@@ -269,6 +295,7 @@ export function applyGearShift(
       slipperActiveTimerSec: 0,
       rpm: currentRpm,
       runState,
+      shiftGrade: null,
     };
   }
 
@@ -280,10 +307,47 @@ export function applyGearShift(
   let nextRpm = currentRpm;
   let shiftCutTimerSec = 0;
   let slipperActiveTimerSec = 0;
+  let shiftGrade: ShiftGrade | null = null;
 
   if (runState === 'RUNNING') {
     if (isUpshift) {
-      shiftCutTimerSec = SHIFT_CUT_DURATION_SEC;
+      const shiftThrottle =
+        currentThrottle !== undefined ? currentThrottle : sharedRevLimiterState.lastThrottle;
+      const isSamePreset = sharedRevLimiterState.presetId === preset.id;
+      const dwellSec = isSamePreset ? sharedRevLimiterState.limiterDwellSec : 0;
+
+      if (shiftThrottle > PERFECT_SHIFT_MIN_THROTTLE) {
+        const { softCutRpm, hardCutRpm } = preset.revLimiter;
+        const perfectMinRpm = softCutRpm - PERFECT_SHIFT_WINDOW_BELOW_SOFT_RPM;
+
+        if (dwellSec > PERFECT_SHIFT_MAX_LIMITER_DWELL_SEC || currentRpm > hardCutRpm) {
+          shiftGrade = 'LIMITER';
+          shiftCutTimerSec = SHIFT_CUT_DURATION_SEC;
+        } else if (currentRpm >= perfectMinRpm && currentRpm <= hardCutRpm) {
+          shiftGrade = 'PERFECT';
+          shiftCutTimerSec = PERFECT_SHIFT_CUT_DURATION_SEC;
+        } else {
+          shiftGrade = 'EARLY';
+          shiftCutTimerSec = SHIFT_CUT_DURATION_SEC;
+        }
+
+        sharedRevLimiterState = {
+          ...sharedRevLimiterState,
+          presetId: preset.id,
+          style: preset.revLimiter.style,
+          ecuCutActive: false,
+          limiterDwellSec: 0,
+          lastShiftGrade: shiftGrade,
+          lastShiftGradeTimerSec: SHIFT_GRADE_DISPLAY_SEC,
+          perfectShiftSeq:
+            shiftGrade === 'PERFECT'
+              ? sharedRevLimiterState.perfectShiftSeq + 1
+              : sharedRevLimiterState.perfectShiftSeq,
+        };
+      } else {
+        shiftCutTimerSec = SHIFT_CUT_DURATION_SEC;
+      }
+
       if (currentSpeedMps > 1.2) {
         const { coupledRpm } = computeCoupledRpm(preset, currentSpeedMps, nextGear, sprocketMod);
         nextRpm = clamp(coupledRpm, 400, mechanicalOverspeedCeiling);
@@ -313,6 +377,7 @@ export function applyGearShift(
     slipperActiveTimerSec,
     rpm: nextRpm,
     runState,
+    shiftGrade,
   };
 }
 
@@ -474,11 +539,12 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     effectiveThrottle = 0;
   }
 
-  // Schmitt-Trigger ECU Rev-Limiter Hysteresis state
+  // Schmitt-Trigger ECU Rev-Limiter Hysteresis state & dwell tracking
+  const isSamePreset = sharedRevLimiterState.presetId === preset.id;
   const prevEcuCutActive =
     input.ecuCutActive !== undefined
       ? input.ecuCutActive
-      : sharedRevLimiterState.presetId === preset.id
+      : isSamePreset
         ? sharedRevLimiterState.ecuCutActive
         : false;
   let ecuCutActive = evaluateEcuLimiterHysteresis(
@@ -488,6 +554,29 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     runState,
     prevEcuCutActive,
   );
+
+  let limiterDwellSec = isSamePreset ? sharedRevLimiterState.limiterDwellSec : 0;
+  const limiterBounceFloorRpm = preset.revLimiter.hardCutRpm - preset.revLimiter.hysteresisRpm - 40;
+  if (runState !== 'RUNNING' || throttle < 0.05) {
+    limiterDwellSec = 0;
+  } else if (ecuCutActive) {
+    limiterDwellSec += dt;
+  } else if (limiterDwellSec > 0 && workingRpm >= limiterBounceFloorRpm) {
+    // Keep accumulating while bouncing continuously against the limiter band
+    limiterDwellSec += dt;
+  } else {
+    limiterDwellSec = 0;
+  }
+
+  // Auto-clear lastShiftGrade after 1.2s
+  let lastShiftGradeTimerSec = isSamePreset
+    ? Math.max(0, sharedRevLimiterState.lastShiftGradeTimerSec - dt)
+    : 0;
+  const lastShiftGrade: ShiftGrade | null =
+    isSamePreset && lastShiftGradeTimerSec > 0 ? sharedRevLimiterState.lastShiftGrade : null;
+  if (lastShiftGrade === null) {
+    lastShiftGradeTimerSec = 0;
+  }
 
   // 4. Road resistance, grade & braking forces
   const clampedInclinePct = clamp(controls.inclinePct, 0, 16);
@@ -557,7 +646,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     );
 
     if (ecuCutActive) {
-      // Fuel/ignition cut: net combustion torque drops to closed-throttle engine braking drag
+      // Fuel/ignition cut: net torque drops to closed-throttle engine braking drag
       engineTorqueNm = -fullEngineBrakeTorqueNm;
       engineBrakingTorqueNm = fullEngineBrakeTorqueNm;
     } else {
@@ -585,7 +674,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
       }
 
       // Real flywheel inertia dynamics: d(omega)/dt = netTorque / J_flywheel
-      // Light viscous windage stabilizes partial throttle while allowing WOT to bounce cleanly off hardCutRpm
       const rpmOverIdle = Math.max(0, workingRpm - preset.idleRpm);
       const revSpan = Math.max(2000, preset.revLimiter.hardCutRpm - preset.idleRpm);
       const windageDragNm = ecuCutActive
@@ -688,6 +776,7 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         kickbackAngleDeg = -13.5;
         nextRpm = 0;
         ecuCutActive = false;
+        limiterDwellSec = 0;
       }
     } else {
       driveForceN = 0;
@@ -722,7 +811,12 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   sharedRevLimiterState = {
     presetId: preset.id,
     ecuCutActive,
-    mode: preset.revLimiter.mode,
+    style: preset.revLimiter.style,
+    lastThrottle: throttle,
+    limiterDwellSec,
+    lastShiftGrade,
+    lastShiftGradeTimerSec,
+    perfectShiftSeq: sharedRevLimiterState.perfectShiftSeq,
   };
 
   const isOverrunDecel =
@@ -756,6 +850,8 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     slipperClutchActive,
     gttActive,
     ecuCutActive,
+    lastShiftGrade,
+    lastShiftGradeTimerSec,
     starterInterlockBlocked,
     stallEventOccurred,
     kickbackAngleDeg,

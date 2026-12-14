@@ -1,4 +1,4 @@
-export type RevLimiterMode =
+export type RevLimiterStyle =
   | 'single'
   | 'single-fast'
   | 'twin-alt'
@@ -8,7 +8,7 @@ export interface RevLimiterConfig {
   softCutRpm: number;
   hardCutRpm: number;
   hysteresisRpm: number;
-  mode: RevLimiterMode;
+  style: RevLimiterStyle;
 }
 
 export interface EngineTransmissionSpec {
@@ -85,7 +85,7 @@ export const ENGINE_PRESETS: EnginePreset[] = [
       softCutRpm: 5750,
       hardCutRpm: 5950,
       hysteresisRpm: 190,
-      mode: 'single',
+      style: 'single',
     },
     transmission: {
       primaryRatio: 2.095,
@@ -133,7 +133,7 @@ export const ENGINE_PRESETS: EnginePreset[] = [
       softCutRpm: 8250,
       hardCutRpm: 8550,
       hysteresisRpm: 170,
-      mode: 'single',
+      style: 'single',
     },
     transmission: {
       primaryRatio: 2.818,
@@ -181,7 +181,7 @@ export const ENGINE_PRESETS: EnginePreset[] = [
       softCutRpm: 10150,
       hardCutRpm: 10450,
       hysteresisRpm: 145,
-      mode: 'single-fast',
+      style: 'single-fast',
     },
     transmission: {
       primaryRatio: 2.667,
@@ -229,7 +229,7 @@ export const ENGINE_PRESETS: EnginePreset[] = [
       softCutRpm: 7350,
       hardCutRpm: 7500,
       hysteresisRpm: 165,
-      mode: 'twin-alt',
+      style: 'twin-alt',
     },
     transmission: {
       primaryRatio: 2.051,
@@ -277,7 +277,7 @@ export const ENGINE_PRESETS: EnginePreset[] = [
       softCutRpm: 10700,
       hardCutRpm: 11000,
       hysteresisRpm: 125,
-      mode: 'inline4-rolling',
+      style: 'inline4-rolling',
     },
     transmission: {
       primaryRatio: 1.627,

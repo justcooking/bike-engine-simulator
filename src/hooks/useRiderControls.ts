@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 
+const liveHeldKeys = new Set<string>();
+
+export function getLiveHeldKeys(): ReadonlySet<string> {
+  return liveHeldKeys;
+}
+
 export interface RiderInputState {
   throttleUpHeld: boolean;
   fastTwistHeld: boolean;
@@ -22,6 +28,7 @@ export interface RiderControlHandlers {
   onCycleCamera?: () => void;
   onToggleWorkspace?: () => void;
   onToggleHighBeam?: () => void;
+  onToggleFullscreen?: () => void;
   onFirstInteraction?: () => void;
   getCurrentThrottle?: () => number;
 }
@@ -244,6 +251,9 @@ export function useRiderControls(
     heldKeysRef.current.delete('KeyW');
     heldKeysRef.current.delete('ArrowUp');
     heldKeysRef.current.delete('KeyE');
+    liveHeldKeys.delete('KeyW');
+    liveHeldKeys.delete('ArrowUp');
+    liveHeldKeys.delete('KeyE');
     setLockedThrottleUi(0);
     recomputeHeldState();
     handlersRef.current.onKillswitch?.();
@@ -280,6 +290,7 @@ export function useRiderControls(
 
     const releaseAll = () => {
       heldKeysRef.current.clear();
+      liveHeldKeys.clear();
       pointerHoldsRef.current.throttleUp = false;
       pointerHoldsRef.current.brake = false;
       pointerHoldsRef.current.clutch = false;
@@ -308,6 +319,7 @@ export function useRiderControls(
 
       handlersRef.current.onFirstInteraction?.();
       heldKeysRef.current.add(e.code);
+      liveHeldKeys.add(e.code);
 
       if (!e.repeat) {
         if (e.code === 'KeyS' || e.code === 'ArrowDown') {
@@ -329,6 +341,8 @@ export function useRiderControls(
           handlersRef.current.onCycleCamera?.();
         } else if (e.code === 'KeyH') {
           handlersRef.current.onToggleHighBeam?.();
+        } else if (e.code === 'KeyF') {
+          handlersRef.current.onToggleFullscreen?.();
         } else if (e.code === 'Tab') {
           handlersRef.current.onToggleWorkspace?.();
         }
@@ -339,6 +353,7 @@ export function useRiderControls(
 
     const handleKeyUp = (e: KeyboardEvent) => {
       heldKeysRef.current.delete(e.code);
+      liveHeldKeys.delete(e.code);
       recomputeHeldState();
     };
 

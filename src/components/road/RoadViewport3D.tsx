@@ -108,7 +108,10 @@ function loadPersonalBests(): RidePersonalBests {
     }
     const parsed = JSON.parse(raw) as Partial<RidePersonalBests>;
     return {
-      topSpeedKph: typeof parsed.topSpeedKph === 'number' && Number.isFinite(parsed.topSpeedKph) ? parsed.topSpeedKph : 0,
+      topSpeedKph:
+        typeof parsed.topSpeedKph === 'number' && Number.isFinite(parsed.topSpeedKph)
+          ? parsed.topSpeedKph
+          : 0,
       best0To100Sec:
         typeof parsed.best0To100Sec === 'number' && Number.isFinite(parsed.best0To100Sec)
           ? parsed.best0To100Sec
@@ -189,7 +192,6 @@ function drawProximityRadarCanvas(
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
 
-  // Check blind-spot threat on left & right sides (within -12m..+6m longitudinal, < 3.4m lateral)
   let leftBlindThreat = false;
   let rightBlindThreat = false;
   for (let i = 0; i < vehicles.length; i++) {
@@ -205,7 +207,6 @@ function drawProximityRadarCanvas(
 
   const pulse = 0.55 + 0.45 * Math.sin(timeSec * 16);
 
-  // Pill background
   ctx.fillStyle = 'rgba(7, 11, 18, 0.88)';
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
   ctx.lineWidth = 2;
@@ -214,7 +215,6 @@ function drawProximityRadarCanvas(
   ctx.fill();
   ctx.stroke();
 
-  // Warm amber blind-spot edge glow on Left or Right
   if (leftBlindThreat) {
     const gL = ctx.createLinearGradient(0, 0, 44, 0);
     gL.addColorStop(0, `rgba(245, 158, 11, ${0.85 * pulse})`);
@@ -234,7 +234,6 @@ function drawProximityRadarCanvas(
     ctx.fill();
   }
 
-  // Subtle horizontal lane guide lines & ±35m center axis
   const cx = w * 0.5;
   const cy = h * 0.5;
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
@@ -246,11 +245,9 @@ function drawProximityRadarCanvas(
   ctx.lineTo(w - 22, cy);
   ctx.stroke();
 
-  // Map relative lateral (-4.5..+4.5m -> X) and longitudinal (-35..+35m -> Y, ahead = top, behind = bottom)
   const mapX = (relLatM: number): number => cx + (relLatM / 5.2) * (w * 0.42);
   const mapY = (relDistM: number): number => cy - (relDistM / 35) * (h * 0.4);
 
-  // Draw nearby traffic within ±35m
   for (let i = 0; i < vehicles.length; i++) {
     const v = vehicles[i];
     if (!v.active) continue;
@@ -280,7 +277,6 @@ function drawProximityRadarCanvas(
     }
   }
 
-  // Player motorcycle chevron at center
   ctx.fillStyle = '#10b981';
   ctx.beginPath();
   ctx.moveTo(cx, cy - 6);
@@ -708,7 +704,6 @@ function buildTrafficVehicleMesh(
   wetShimmerMesh.visible = false;
   root.add(wetShimmerMesh);
 
-  // Subtle white aerodynamic slipstream vortex ribbons streaming off rear corners of buses/trucks/SUVs
   if (archetype === 'bus' || archetype === 'lorry' || archetype === 'suv') {
     vortexMat = trackM(
       new THREE.MeshBasicMaterial({
@@ -817,7 +812,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
   const flowStreakPillRef = useRef<HTMLDivElement | null>(null);
   const nearMissToastRef = useRef<HTMLDivElement | null>(null);
 
-  // Live Personal Best DOM refs (zero per-frame React re-renders)
   const pbTopSpeedRef = useRef<HTMLSpanElement | null>(null);
   const pbZeroHundredRef = useRef<HTMLSpanElement | null>(null);
   const pbFlowRef = useRef<HTMLSpanElement | null>(null);
@@ -835,7 +829,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
   const hornAudioTriggerRef = useRef<(() => void) | null>(null);
   const personalBestsRef = useRef<RidePersonalBests>(loadPersonalBests());
 
-  // Sync external weather prop into local atmosphere switcher
   useEffect(() => {
     setAtmosphere(weather);
     atmosphereRef.current = weather;
@@ -967,7 +960,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const skyDomeMesh = new THREE.Mesh(skyDomeGeo, skyDomeMat);
     scene.add(skyDomeMesh);
 
-    // Malabar Sunset glowing coastal sun reflection streak over the Arabian Sea
     const seaSunReflectGeo = new THREE.PlaneGeometry(34, 210);
     seaSunReflectGeo.rotateX(-Math.PI / 2);
     const seaSunReflectMat = new THREE.MeshBasicMaterial({
@@ -1000,7 +992,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     rimLight.position.set(-22, 12, 20);
     scene.add(rimLight);
 
-    // Rhythmic overhead sodium-vapor streetlamp light pool that sweeps over bike at Midnight NH-66
     const overheadLampPointLight = new THREE.PointLight(0xffa726, 0, 28, 1.4);
     overheadLampPointLight.position.set(0, 7.2, 0);
     scene.add(overheadLampPointLight);
@@ -1012,11 +1003,15 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const track = createDynamicTrackSystem(textures);
     scene.add(track.group);
 
-    // Locate track asphalt MeshStandardMaterial so Monsoon Downpour can drop roughness to 0.14
-    let asphaltMat: THREE.MeshStandardMaterial | null = null;
+    // Collect asphalt MeshStandardMaterial safely for wet-road specular roughness override
+    const asphaltMats: THREE.MeshStandardMaterial[] = [];
     track.group.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && obj.receiveShadow && obj.material instanceof THREE.MeshStandardMaterial) {
-        asphaltMat = obj.material;
+      if (
+        obj instanceof THREE.Mesh &&
+        obj.receiveShadow &&
+        obj.material instanceof THREE.MeshStandardMaterial
+      ) {
+        asphaltMats.push(obj.material);
       }
     });
 
@@ -1122,7 +1117,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     bikePitchGroup.add(headlightSpot, headlightTarget);
     headlightSpot.target = headlightTarget;
 
-    // Volumetric 3D Bike Projector Headlight Cone (slicing forward in Midnight / Monsoon)
     const beamConeGeo = new THREE.ConeGeometry(2.6, 22, 18, 1, true);
     beamConeGeo.translate(0, -11, 0);
     beamConeGeo.rotateX(Math.PI / 2);
@@ -1139,7 +1133,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     beamConeMesh.rotation.x = -0.04;
     bikePitchGroup.add(beamConeMesh);
 
-    // Modular Per-Bike 3D Chassis Container
     const exteriorHost = new THREE.Group();
     bikePitchGroup.add(exteriorHost);
     let activeBikeRig: BuiltBikeRig | null = null;
@@ -1569,7 +1562,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     composer.addPass(renderPass);
     composer.addPass(effectPass);
 
-    // Pointer Drag handlers for Cam 4
     const domEl = renderer.domElement;
     const onPointerDown = (e: PointerEvent) => {
       if (configRef.current.cameraMode !== 'orbit') return;
@@ -1623,7 +1615,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       speedFxCanvasRef.current.height = height;
     }
 
-    // Scratch spline arrays to project traffic, streetlamps, and apex curbs
     const SPLINE_SAMPLES = 78;
     const SPLINE_STEP_M = 3.2;
     const SPLINE_BEHIND = 9;
@@ -1753,7 +1744,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       hornFlashTimerRef.current = Math.max(0, hornFlashTimerRef.current - dt);
       const hornFlashActive = hornFlashTimerRef.current > 0;
 
-      // Step Highway Traffic, Slipstream Draft, Near-Miss Streak & Scrape Recovery
       const trafficOut = trafficController.step({
         dt,
         routeId: rId,
@@ -1798,12 +1788,10 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const gttActive = liveRefs.gttActiveRef.current;
       const stallJolt = liveRefs.stallJoltActiveRef.current;
 
-      // Wet-grip physics touch in Monsoon Downpour (~12% earlier rear-tire scrub at >40° lean + full throttle)
       const wetGripScrubWarning =
         isMonsoon && Math.abs(ch.leanAngleDeg) > 40 && curThrottle > 0.72 && curSpeedKph > 45;
 
-      // Update Environmental Acoustics:
-      // 1) Ghat Cliff Wall OR Passing Bus/Lorry 28ms 1.4kHz Stereo Slapback (up to 18%)
+      // Environmental Acoustics: Ghat Cliff Wall OR Bus/Lorry-Pass 28ms 1.4kHz Stereo Slapback
       let slapbackMix = rId === 'western-ghats' ? 0.14 : 0;
       let slapbackPan = rId === 'western-ghats' ? -0.65 : 0;
       for (let i = 0; i < MAX_TRAFFIC_VEHICLES; i++) {
@@ -1825,7 +1813,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         monsoonRainActive: isMonsoon,
       });
 
-      // Update Session Summary / Personal Bests (localStorage persisted)
+      // Session Summary / Personal Bests (localStorage persisted)
       const pb = personalBestsRef.current;
       if (curSpeedKph > pb.topSpeedKph) {
         pb.topSpeedKph = curSpeedKph;
@@ -1888,21 +1876,21 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
             : skyTexSunset;
         skyDomeMat.needsUpdate = true;
 
-        if (asphaltMat) {
+        for (const mat of asphaltMats) {
           if (isMonsoon) {
-            asphaltMat.roughness = 0.14;
-            asphaltMat.metalness = 0.44;
-            asphaltMat.bumpScale = 0.015;
+            mat.roughness = 0.14;
+            mat.metalness = 0.44;
+            mat.bumpScale = 0.015;
           } else if (isMidnight) {
-            asphaltMat.roughness = 0.72;
-            asphaltMat.metalness = 0.14;
-            asphaltMat.bumpScale = 0.04;
+            mat.roughness = 0.72;
+            mat.metalness = 0.14;
+            mat.bumpScale = 0.04;
           } else {
-            asphaltMat.roughness = 0.85;
-            asphaltMat.metalness = 0.08;
-            asphaltMat.bumpScale = 0.04;
+            mat.roughness = 0.85;
+            mat.metalness = 0.08;
+            mat.bumpScale = 0.04;
           }
-          asphaltMat.needsUpdate = true;
+          mat.needsUpdate = true;
         }
       }
 
@@ -1956,7 +1944,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         beamConeMesh.scale.set(1.0, 1.0, highBeamBoostActive ? 1.45 : 0.85);
         beamConeMat.opacity = highBeamBoostActive ? 0.1 : 0.045;
       } else {
-        // Malabar Sunset: warm saffron-gold rim-light across tank & chrome pipes
         (scene.background as THREE.Color).setHex(0x161224);
         fog.color.setHex(0x3a1e24);
         fog.density = 0.0072;
@@ -2043,28 +2030,24 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           const side = k % 2 === 0 ? -1 : 1;
           const yawL = sampleSplineAtRelDist(relD, side * 5.3, vehPosScratch);
 
-          // Pole
           dummy.position.set(vehPosScratch.x, vehPosScratch.y + 3.8, vehPosScratch.z);
           dummy.rotation.set(0, -yawL, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           lampPoleInst.setMatrixAt(lampIdx, dummy.matrix);
 
-          // Arm reaching inward over tarmac
           sampleSplineAtRelDist(relD, side * 4.0, vehPosScratch);
           dummy.position.set(vehPosScratch.x, vehPosScratch.y + 7.45, vehPosScratch.z);
           dummy.rotation.set(0, -yawL, 0);
           dummy.updateMatrix();
           lampArmInst.setMatrixAt(lampIdx, dummy.matrix);
 
-          // Glowing sodium-vapor lantern head
           sampleSplineAtRelDist(relD, side * 2.8, vehPosScratch);
           dummy.position.set(vehPosScratch.x, vehPosScratch.y + 7.35, vehPosScratch.z);
           dummy.rotation.set(0, -yawL, 0);
           dummy.updateMatrix();
           lampHeadInst.setMatrixAt(lampIdx, dummy.matrix);
 
-          // Warm amber road pool (elongated shimmer on wet tarmac in Monsoon)
           sampleSplineAtRelDist(relD, side * 2.1, vehPosScratch);
           dummy.position.set(vehPosScratch.x, vehPosScratch.y + 0.025, vehPosScratch.z);
           dummy.rotation.set(0, -yawL, 0);
@@ -2074,7 +2057,11 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
           if (Math.abs(relD) < Math.abs(nearestRelZ)) {
             nearestRelZ = relD;
-            overheadLampPointLight.position.set(vehPosScratch.x, vehPosScratch.y + 7.0, vehPosScratch.z);
+            overheadLampPointLight.position.set(
+              vehPosScratch.x,
+              vehPosScratch.y + 7.0,
+              vehPosScratch.z,
+            );
           }
 
           lampIdx++;
@@ -2120,18 +2107,17 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         slotMesh.rightBlinkerMat.emissiveIntensity =
           v.turnSignal === 1 && blinkerOn ? 4.6 : 0.12;
 
-        // Midnight NH-66 crisp red tail-light trails
         const showTrails = isMidnight && !v.oncoming;
         slotMesh.tailTrailLeft.visible = showTrails;
         slotMesh.tailTrailRight.visible = showTrails;
         if (showTrails) {
-          const trailScaleZ = 0.75 + (v.braking ? 0.55 : 0) + Math.min(0.9, Math.abs(curSpeedMps) * 0.025);
+          const trailScaleZ =
+            0.75 + (v.braking ? 0.55 : 0) + Math.min(0.9, Math.abs(curSpeedMps) * 0.025);
           slotMesh.tailTrailLeft.scale.set(1, 1, trailScaleZ);
           slotMesh.tailTrailRight.scale.set(1, 1, trailScaleZ);
           slotMesh.tailTrailMat.opacity = v.braking ? 0.48 : 0.28;
         }
 
-        // Monsoon Downpour wet-tarmac vertical specular shimmer under brake lights & blinkers
         slotMesh.wetShimmerMesh.visible = isMonsoon;
         if (isMonsoon) {
           const shimmerPulse = 0.8 + 0.2 * Math.sin(tSec * 18 + i);
@@ -2147,7 +2133,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           }
         }
 
-        // Aerodynamic slipstream vortex ribbons off rear corners
         if (slotMesh.vortexLeft && slotMesh.vortexRight && slotMesh.vortexMat) {
           const isDraftTarget =
             trafficOut.inSlipstream && trafficOut.slipstreamVehicleId === v.id;
@@ -2311,7 +2296,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         });
       }
 
-      // Monsoon Downpour angled GPU rain streaks pitching dynamically toward camera based on v_mps
       rainInst.visible = isMonsoon;
       if (isMonsoon) {
         const rainPitchTilt = Math.min(1.25, 0.14 + Math.abs(curSpeedMps) * 0.034);
@@ -2334,8 +2318,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         rainInst.instanceMatrix.needsUpdate = true;
       }
 
-      // Rear Tire Smoke Slip Particles
-      const emitSmoke = (ch.rearWheelSpinning || ch.rearWheelHop || wetGripScrubWarning) && cam !== 'pov';
+      const emitSmoke =
+        (ch.rearWheelSpinning || ch.rearWheelHop || wetGripScrubWarning) && cam !== 'pov';
       if (emitSmoke) {
         const idx = smokeCursor % SMOKE_COUNT;
         smokeCursor++;
@@ -2362,7 +2346,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       smokeInst.count = activeSmoke;
       smokeInst.instanceMatrix.needsUpdate = true;
 
-      // Twin Tire-Scrub Ribbons (12% earlier threshold in Monsoon wet grip: >30° vs >34°)
       const scrubLeanThresholdDeg = isMonsoon ? 30 : 34;
       const showScrubs = (cam === 'side' || cam === 'chase') && Math.abs(curSpeedKph) > 25;
       scrubInst.visible = showScrubs;
@@ -2402,7 +2385,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       scrubInst.count = activeScrubs;
       scrubInst.instanceMatrix.needsUpdate = true;
 
-      // Dynamic FOV Tunnel Warp: 60° -> 85° + 2.5° Perfect Shift Punch
       const speedNorm = Math.max(0, Math.min(1, Math.abs(curSpeedKph) / 180));
       const buffetAmp =
         Math.abs(curSpeedKph) > 130
@@ -2428,7 +2410,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const chromaAmt = speedNorm > 0.35 && cam !== 'orbit' ? (speedNorm - 0.35) * 0.0028 : 0;
       chromaOffset.set(chromaAmt, chromaAmt * 0.45);
 
-      // 4-Camera Rig Positioning
       if (cam === 'pov') {
         exteriorHost.visible = false;
         povCockpitGroup.visible = true;
@@ -2501,10 +2482,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.lookAt(targetX, targetY, targetZ);
       }
 
-      // Keep sky dome centered on camera
       skyDomeMesh.position.copy(camera.position);
 
-      // Update Top-Center Blind-Spot & Rear Proximity Radar Pill (Cam 1 POV when Traffic != Off)
       const radarCanvas = radarCanvasRef.current;
       if (radarCanvas) {
         const showRadar = cam === 'pov' && trafficModeRef.current !== 'off';
@@ -2520,7 +2499,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
-      // Comic / Anime Radial Speed-Streak Lines (>110 km/h)
       const fxCanvas = speedFxCanvasRef.current;
       if (fxCanvas) {
         const fxCtx = fxCanvas.getContext('2d');
@@ -2552,7 +2530,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
-      // Direct DOM updates for cockpit toast pills & HUD cues
       if (perfectShiftToastRef.current) {
         const showPerfect =
           sharedLimiter.lastShiftGrade === 'PERFECT' && sharedLimiter.lastShiftGradeTimerSec > 0;

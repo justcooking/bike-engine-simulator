@@ -203,10 +203,6 @@ function createSkyDomeTexture(mode: WeatherPreset): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Generates a soft radial ambient-occlusion contact shadow texture so bikes and
- * traffic vehicles sit grounded on the asphalt without any "floating mesh" look.
- */
 function createContactShadowTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 128;
@@ -226,10 +222,6 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Builds a procedural HDR sky/horizon PMREM environment map for real-time sky
- * reflections gliding across curved clearcoat fuel tanks, chrome exhausts, and mirrors.
- */
 function buildProceduralPmremEnv(
   pmrem: THREE.PMREMGenerator,
   mode: WeatherPreset,
@@ -244,7 +236,6 @@ function buildProceduralPmremEnv(
   const envDome = new THREE.Mesh(envGeo, envMat);
   envScene.add(envDome);
 
-  // Add bright sun/horizon reflection strip so curved chrome & clearcoat catch crisp highlights
   const stripGeo = new THREE.PlaneGeometry(18, 2.2);
   const stripColor =
     mode === 'golden-dusk' ? 0xfbbf24 : mode === 'night-touge' ? 0xffa726 : 0x93c5fd;
@@ -787,7 +778,6 @@ function buildTrafficVehicleMesh(
     addBox(2.26, 0.24, 6.1, 0, 0.56, 1.15, bumperReflectMat, 1.03);
   }
 
-  // Grounding Ambient Occlusion Contact Shadow hugged 0.015m above tarmac
   const aoGeo = trackG(new THREE.PlaneGeometry(widthM * 1.28, lengthM * 1.14));
   aoGeo.rotateX(-Math.PI / 2);
   const aoMat = trackM(
@@ -802,7 +792,6 @@ function buildTrafficVehicleMesh(
   aoPlane.position.set(0, 0.015, 0);
   root.add(aoPlane);
 
-  // Rear reflective bumper strip for dynamic headlight sweep glint
   const halfL = lengthM * 0.5;
   const rearBumper = new THREE.Mesh(
     trackG(new THREE.BoxGeometry(widthM * 0.92, 0.16, 0.08)),
@@ -968,10 +957,6 @@ function addInkOutline(
   mesh.add(hull);
 }
 
-/**
- * Enhances procedural bike meshes with ACES PBR clearcoat/chrome reflections
- * so PMREM sky/horizon reflections glide across fuel tanks & chrome pipes as the bike leans.
- */
 function enhanceBikeRigPbrReflections(rig: BuiltBikeRig): THREE.Material[] {
   const createdMats: THREE.Material[] = [];
   rig.root.traverse((obj) => {
@@ -979,9 +964,7 @@ function enhanceBikeRigPbrReflections(rig: BuiltBikeRig): THREE.Material[] {
     if (obj.material instanceof THREE.MeshToonMaterial) {
       const hex = obj.material.color.getHex();
       const map = obj.material.map;
-      // Chrome / brushed aluminum exhausts, forks & fenders
       const isChromeLike = hex === 0xe2e8f0 || hex === 0xcbd5e1 || hex === 0xd4af37;
-      // Painted fuel tank & fairing bodywork
       const isPaintLike =
         hex === 0x14532d ||
         hex === 0xff6600 ||
@@ -1040,7 +1023,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
   const flowStreakPillRef = useRef<HTMLDivElement | null>(null);
   const nearMissToastRef = useRef<HTMLDivElement | null>(null);
 
-  // Fullscreen Minimal Racing HUD direct-DOM refs (60fps zero React re-render)
+  // Fullscreen Minimal Racing HUD direct-DOM refs
   const fsGearTextRef = useRef<HTMLDivElement | null>(null);
   const fsSpeedTextRef = useRef<HTMLDivElement | null>(null);
   const fsRpmBarFillRef = useRef<HTMLDivElement | null>(null);
@@ -1072,7 +1055,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
   const hornAudioTriggerRef = useRef<(() => void) | null>(null);
   const personalBestsRef = useRef<RidePersonalBests>(loadPersonalBests());
 
-  // Sync body classes for Pure Game Viewport Mode & optional [X] X-Ray peek
   useEffect(() => {
     isFullscreenRef.current = isFullscreen;
     document.body.classList.toggle('sim-fullscreen-active', isFullscreen);
@@ -1080,7 +1062,11 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       document.body.classList.remove('sim-fullscreen-xray');
       setFullscreenXrayPeek(false);
     }
+    const rafId = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
     return () => {
+      window.cancelAnimationFrame(rafId);
       document.body.classList.remove('sim-fullscreen-active');
       document.body.classList.remove('sim-fullscreen-xray');
     };
@@ -1109,7 +1095,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     }
   }, []);
 
-  // Sync cleanly when user presses Esc to exit native browser fullscreen
   useEffect(() => {
     const onFsChange = () => {
       const browserFs = Boolean(document.fullscreenElement);
@@ -1145,7 +1130,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     hornAudioTriggerRef.current?.();
   }, []);
 
-  // Global keyboard shortcuts for [F] Fullscreen, [X] X-Ray Peek in Fullscreen, [H] Horn/Pass
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
@@ -1271,7 +1255,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const skyDomeMesh = new THREE.Mesh(skyDomeGeo, skyDomeMat);
     scene.add(skyDomeMesh);
 
-    // Multi-layered distant mountain / coastal parallax ridges with atmospheric fog depth
     const parallaxRidgeGroup = new THREE.Group();
     const ridgeNearGeo = new THREE.ConeGeometry(42, 34, 5);
     const ridgeFarGeo = new THREE.ConeGeometry(72, 58, 6);
@@ -1334,7 +1317,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     overheadLampPointLight.position.set(0, 7.2, 0);
     scene.add(overheadLampPointLight);
 
-    // Dynamic headlight pool reflection sweeping across guardrails & bumpers ahead
     const headlightBounceLight = new THREE.PointLight(0xe0f2fe, 0, 24, 1.5);
     headlightBounceLight.position.set(0, 0.7, -14);
     scene.add(headlightBounceLight);
@@ -1443,7 +1425,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       envMapIntensity: 1.4,
     });
 
-    // 5. Overhead Highway Sign Gantries (every 140m) + Glowing Cat's-Eye Studs
+    // 5. Overhead Highway Sign Gantries + Glowing Cat's-Eye Studs
     const gantryGroup = new THREE.Group();
     scene.add(gantryGroup);
     const gantryPillarGeo = new THREE.CylinderGeometry(0.18, 0.22, 6.8, 8);
@@ -1482,7 +1464,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       gantryUnits.push(unit);
     }
 
-    // Glowing reflective cat's-eye road studs stretching far down upcoming curves
     const catEyeGeo = new THREE.BoxGeometry(0.16, 0.045, 0.26);
     const catEyeMat = new THREE.MeshStandardMaterial({
       color: 0xfef08a,
@@ -1534,7 +1515,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const bikeRoot = new THREE.Group();
     scene.add(bikeRoot);
 
-    // Grounded Contact Shadow directly underneath player motorcycle tires & belly (0.015m above tarmac)
     const bikeContactGeo = new THREE.PlaneGeometry(1.15, 2.35);
     bikeContactGeo.rotateX(-Math.PI / 2);
     const bikeContactMat = new THREE.MeshBasicMaterial({
@@ -1547,7 +1527,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     bikeContactShadow.position.set(0, 0.015, -0.7);
     bikeRoot.add(bikeContactShadow);
 
-    // Subtle high-speed rear-tire tarmac shadow / exhaust heat-haze ribbon
     const heatHazeGeo = new THREE.PlaneGeometry(0.42, 2.4);
     heatHazeGeo.rotateX(-Math.PI / 2);
     const heatHazeMat = new THREE.MeshBasicMaterial({
@@ -1769,7 +1748,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     fluidCap.position.set(0.185, 0.096, -0.01);
     povCockpitGroup.add(fluidCup, fluidCap);
 
-    // Chrome Stalk Mirrors with reflective mirror glass faces
     const stalkMirrorsGroup = new THREE.Group();
     const stalkGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.13, 8);
     const mirrorGeo = new THREE.CylinderGeometry(0.052, 0.052, 0.014, 18);
@@ -1788,7 +1766,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     }
     povCockpitGroup.add(stalkMirrorsGroup);
 
-    // Bar-End Mirrors (Z900) with reflective mirror glass faces
     const barEndMirrorsGroup = new THREE.Group();
     for (const side of [-1, 1] as const) {
       const arm = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.08, 0.015), darkAnodizedPbrMat);
@@ -2124,7 +2101,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       return yaw;
     };
 
-    // Spring-damped Chase Camera physical mass state (lateral lag + shift kickback)
     const chasePos = new THREE.Vector3(0, 1.35, 2.35);
     let chaseVelX = 0;
     let chaseShiftKickZ = 0;
@@ -2210,7 +2186,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           barEndMirrorsGroup.visible = p.id === 'z900-inline4';
           stalkMirrorsGroup.visible = p.id !== 'z900-inline4';
 
-          const capMat = p.id === 'ronin-225-single' ? goldForkCapMat : tankPaintPbrMat;
+          const capMat: THREE.Material =
+            p.id === 'ronin-225-single' ? goldForkCapMat : tankPaintPbrMat;
           leftForkCap.material = capMat;
           rightForkCap.material = capMat;
 
@@ -2287,7 +2264,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const wetGripScrubWarning =
         isMonsoon && Math.abs(ch.leanAngleDeg) > 40 && curThrottle > 0.72 && curSpeedKph > 45;
 
-      // Environmental Acoustics: Ghat Cliff Wall OR Bus/Lorry-Pass 28ms 1.4kHz Stereo Slapback
       let slapbackMix = rId === 'western-ghats' ? 0.14 : 0;
       let slapbackPan = rId === 'western-ghats' ? -0.65 : 0;
       for (let i = 0; i < MAX_TRAFFIC_VEHICLES; i++) {
@@ -2309,7 +2285,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         monsoonRainActive: isMonsoon,
       });
 
-      // Personal Bests persistence
       const pb = personalBestsRef.current;
       if (curSpeedKph > pb.topSpeedKph) {
         pb.topSpeedKph = curSpeedKph;
@@ -2356,14 +2331,13 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       if (sharedLimiter.perfectShiftSeq !== lastSeenPerfectShiftSeq) {
         lastSeenPerfectShiftSeq = sharedLimiter.perfectShiftSeq;
         perfectShiftFovTimerSec = PERFECT_SHIFT_FOV_PUNCH_SEC;
-        chaseShiftKickZ = 0.28; // Physical chase-cam punch on PERFECT SHIFT
+        chaseShiftKickZ = 0.28;
       }
       perfectShiftFovTimerSec = Math.max(0, perfectShiftFovTimerSec - dt);
       chaseShiftKickZ *= Math.exp(-dt * 7.5);
 
       const routeSample = getRouteSampleAtDistance(rId, ch.distanceM, manIncline);
 
-      // Apply Live Atmosphere & Rebuild PMREM HDR Environment Reflections on Weather Change
       if (lastWeather !== curWeather) {
         lastWeather = curWeather;
         track.setWeather(curWeather);
@@ -2400,7 +2374,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
-      // Subtle parallax ridge scrolling with road distance
       parallaxRidgeGroup.position.set(
         -ch.roadCurvature * 14,
         -2,
@@ -2491,7 +2464,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
       track.update(ch.distanceM, rId, manIncline, tSec, curWeather);
 
-      // Integrate local road spline
       spX[SPLINE_BEHIND] = 0;
       spY[SPLINE_BEHIND] = 0;
       spZ[SPLINE_BEHIND] = 0;
@@ -2535,7 +2507,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
-      // Overhead Highway Sign Gantries every 140m
       const firstGantryD =
         Math.floor(Math.max(0, ch.distanceM - 15) / GANTRY_INTERVAL_M) * GANTRY_INTERVAL_M +
         GANTRY_INTERVAL_M;
@@ -2553,7 +2524,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         unit.rotation.set(0, -yawG, 0);
       }
 
-      // Glowing reflective cat's-eye road studs stretching far down upcoming curves
       catEyeMat.emissiveIntensity = isMidnight ? 4.2 : isMonsoon ? 3.2 : 2.1;
       const studStepM = 6.5;
       const firstStudD = Math.floor(Math.max(0, ch.distanceM - 6) / studStepM) * studStepM;
@@ -2575,7 +2545,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       catEyeInst.count = studIdx;
       catEyeInst.instanceMatrix.needsUpdate = true;
 
-      // Midnight NH-66 & Monsoon Sodium-Vapor Streetlamps every 45m
       const showLamps = isMidnight || isMonsoon;
       lampPoleInst.visible = showLamps;
       lampArmInst.visible = showLamps;
@@ -2647,7 +2616,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         overheadLampPointLight.intensity = 0;
       }
 
-      // Update Grounded 3D Highway Traffic Pool + Dynamic Headlight Glint on Bumpers
       const blinkerOn = Math.sin(tSec * Math.PI * 2 * 2.4) > 0;
       const headlightNightGlow = isMidnight ? 4.8 : isMonsoon ? 3.2 : 2.1;
 
@@ -2673,7 +2641,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         slotMesh.rightBlinkerMat.emissiveIntensity =
           v.turnSignal === 1 && blinkerOn ? 4.6 : 0.12;
 
-        // Headlight pool reflection sweeping across traffic rear bumpers ahead
         const inHeadlightBeam =
           !v.oncoming &&
           relDistM > 3 &&
@@ -2722,7 +2689,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
-      // Alternating Red-and-White 3D Painted Rumble Curbs
       let redCount = 0;
       let whiteCount = 0;
       const curbStepM = 2.6;
@@ -2806,7 +2772,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       bikeLeanGroup.rotation.z = (-ch.leanAngleDeg * Math.PI) / 180;
       bikePitchGroup.rotation.x = (ch.pitchAngleDeg * Math.PI) / 180;
 
-      // Grounding contact shadow softens slightly during wheelies & shifts subtly with lean
       bikeContactShadow.position.x = Math.sin((ch.leanAngleDeg * Math.PI) / 180) * 0.16;
       bikeContactMat.opacity = ch.frontWheelOffGround ? 0.62 : 0.92;
       heatHazeMat.opacity =
@@ -2970,7 +2935,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       scrubInst.count = activeScrubs;
       scrubInst.instanceMatrix.needsUpdate = true;
 
-      // Dynamic FOV Tunnel Warp: 60° -> 85° + 2.5° Perfect Shift Punch
       const speedNorm = Math.max(0, Math.min(1, Math.abs(curSpeedKph) / 180));
       const buffetAmp =
         Math.abs(curSpeedKph) > 130
@@ -2996,7 +2960,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const chromaAmt = speedNorm > 0.35 && cam !== 'orbit' ? (speedNorm - 0.35) * 0.0028 : 0;
       chromaOffset.set(chromaAmt, chromaAmt * 0.45);
 
-      // 4-Camera Rig Positioning with Spring-Damped Chase-Cam Lateral Lag (Cam 2)
       if (cam === 'pov') {
         exteriorHost.visible = false;
         povCockpitGroup.visible = true;
@@ -3019,7 +2982,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         exteriorHost.visible = true;
         povCockpitGroup.visible = false;
 
-        // Second-order spring-damper lateral lag: swings with real physical mass behind the rear tire
         const targetChaseX = lateralOffsetM - ch.leanAngleDeg * 0.024;
         const springK = 26;
         const dampC = 8.4;
@@ -3123,7 +3085,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
-      // Update Ultra-Minimal Fullscreen Side-Anchored Gear/RPM Pod & Whisper Keycap Strip (60fps DOM-only)
       if (isFullscreenRef.current) {
         const maxDisplayRpm = Math.max(p.revLimiter.hardCutRpm, p.redlineRpm);
         const rpmFillPct = Math.max(0, Math.min(100, (curRpm / maxDisplayRpm) * 100));
@@ -3172,7 +3133,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           }
         }
 
-        // Whisper-Minimal Keyboard Strip: real-time pressed key highlights + 35% auto-dim above 30 km/h
         const heldKeys = getLiveHeldKeys();
         let anyControlPressed = hornFlashActive;
         for (const item of FULLSCREEN_KEYCAPS) {
@@ -3380,40 +3340,133 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       <div ref={containerRef} className="webgl-canvas-mount" />
       <canvas ref={speedFxCanvasRef} className="speed-lines-overlay" />
 
-      {/* Standard Windowed Mode Controls (Hidden in Pure Fullscreen Racing Mode) */}
+      {/* Standard Windowed Mode Controls — positioned cleanly clear of Cam [V] & X-Ray PIP */}
       {!isFullscreen && (
         <>
-          {/* Top-Left Collapsible Personal Best Ticker */}
+          {/* Right-Side Atmosphere & Traffic Controls tucked cleanly below Cam [V] pill */}
           <div
             style={{
               position: 'absolute',
-              top: '10px',
-              left: '12px',
+              top: '48px',
+              right: '12px',
               zIndex: 14,
               display: 'flex',
               flexDirection: 'column',
-              alignItems: 'flex-start',
+              alignItems: 'flex-end',
               gap: '5px',
+            }}
+          >
+            <div
+              role="group"
+              aria-label="Atmosphere and Weather Cycle"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '2px',
+                padding: '2px',
+                borderRadius: '7px',
+                background: 'rgba(9, 13, 20, 0.88)',
+                border: '1px solid rgba(148, 163, 184, 0.28)',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  color: '#94a3b8',
+                  padding: '0 6px',
+                }}
+              >
+                Atmosphere:
+              </span>
+              {ATMOSPHERE_OPTIONS.map((opt) => {
+                const active = atmosphere === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setAtmosphere(opt.id)}
+                    style={{
+                      border: 'none',
+                      borderRadius: '5px',
+                      padding: '3px 7px',
+                      fontSize: '10px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      background: active ? '#38bdf8' : 'transparent',
+                      color: active ? '#06131c' : '#cbd5e1',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              role="group"
+              aria-label="Highway Traffic Density"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '2px',
+                padding: '2px',
+                borderRadius: '7px',
+                background: 'rgba(9, 13, 20, 0.86)',
+                border: '1px solid rgba(148, 163, 184, 0.28)',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  color: '#94a3b8',
+                  padding: '0 6px',
+                }}
+              >
+                Traffic:
+              </span>
+              {TRAFFIC_MODE_OPTIONS.map((opt) => {
+                const active = trafficMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setTrafficMode(opt.id)}
+                    style={{
+                      border: 'none',
+                      borderRadius: '5px',
+                      padding: '3px 7px',
+                      fontSize: '10px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      background: active ? '#f59e0b' : 'transparent',
+                      color: active ? '#090d16' : '#cbd5e1',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Unobstructed Bottom-Right Action Dock: Personal Bests, [H] Horn & ⛶ Fullscreen [F] */}
+          <div
+            style={{
+              position: 'absolute',
+              bottom: '12px',
+              right: '12px',
+              zIndex: 20,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'flex-end',
+              gap: '6px',
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
             }}
           >
-            <button
-              type="button"
-              onClick={() => setBestsOpen((v) => !v)}
-              style={{
-                borderRadius: '7px',
-                padding: '4px 9px',
-                fontSize: '10px',
-                fontWeight: 800,
-                cursor: 'pointer',
-                background: 'rgba(9, 13, 20, 0.88)',
-                border: '1px solid rgba(148, 163, 184, 0.34)',
-                color: '#e2e8f0',
-                letterSpacing: '0.05em',
-              }}
-            >
-              {bestsOpen ? 'BESTS ▴' : 'BESTS ▾'}
-            </button>
             <div
               style={{
                 display: bestsOpen ? 'grid' : 'none',
@@ -3421,10 +3474,11 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
                 gap: '3px 12px',
                 padding: '7px 10px',
                 borderRadius: '8px',
-                background: 'rgba(9, 13, 20, 0.9)',
-                border: '1px solid rgba(148, 163, 184, 0.28)',
+                background: 'rgba(9, 13, 20, 0.92)',
+                border: '1px solid rgba(148, 163, 184, 0.3)',
                 fontSize: '10px',
                 color: '#94a3b8',
+                backdropFilter: 'blur(6px)',
               }}
             >
               <span>TOP SPEED</span>
@@ -3448,154 +3502,25 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
                 {personalBestsRef.current.totalDistanceKm.toFixed(2)} km
               </span>
             </div>
-          </div>
 
-          {/* Top-Right Compact Atmosphere Switcher, Traffic Toggle, Horn & Fullscreen Button */}
-          <div
-            style={{
-              position: 'absolute',
-              top: '10px',
-              right: '12px',
-              zIndex: 14,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'flex-end',
-              gap: '5px',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                flexWrap: 'wrap',
-                justifyContent: 'flex-end',
-              }}
-            >
-              <div
-                role="group"
-                aria-label="Atmosphere and Weather Cycle"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '2px',
-                  padding: '2px',
-                  borderRadius: '7px',
-                  background: 'rgba(9, 13, 20, 0.88)',
-                  border: '1px solid rgba(148, 163, 184, 0.28)',
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                }}
-              >
-                <span
-                  style={{
-                    fontSize: '10px',
-                    fontWeight: 700,
-                    color: '#94a3b8',
-                    padding: '0 6px',
-                  }}
-                >
-                  Atmosphere:
-                </span>
-                {ATMOSPHERE_OPTIONS.map((opt) => {
-                  const active = atmosphere === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setAtmosphere(opt.id)}
-                      style={{
-                        border: 'none',
-                        borderRadius: '5px',
-                        padding: '3px 7px',
-                        fontSize: '10px',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                        background: active ? '#38bdf8' : 'transparent',
-                        color: active ? '#06131c' : '#cbd5e1',
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <button
                 type="button"
-                onClick={toggleFullscreen}
-                title="Enter True Fullscreen Racing Mode [F]"
+                onClick={() => setBestsOpen((v) => !v)}
                 style={{
                   borderRadius: '7px',
-                  padding: '4px 10px',
-                  fontSize: '10.5px',
+                  padding: '5px 9px',
+                  fontSize: '10px',
                   fontWeight: 800,
                   cursor: 'pointer',
-                  background: 'rgba(15, 23, 42, 0.92)',
-                  border: '1px solid rgba(56, 189, 248, 0.55)',
-                  color: '#e0f2fe',
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  background: 'rgba(9, 13, 20, 0.9)',
+                  border: '1px solid rgba(148, 163, 184, 0.34)',
+                  color: '#e2e8f0',
+                  letterSpacing: '0.05em',
                 }}
               >
-                ⛶ Fullscreen [F]
+                {bestsOpen ? 'BESTS ▾' : 'BESTS ▴'}
               </button>
-            </div>
-
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                flexWrap: 'wrap',
-                justifyContent: 'flex-end',
-              }}
-            >
-              <div
-                role="group"
-                aria-label="Highway Traffic Density"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '2px',
-                  padding: '2px',
-                  borderRadius: '7px',
-                  background: 'rgba(9, 13, 20, 0.86)',
-                  border: '1px solid rgba(148, 163, 184, 0.28)',
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                }}
-              >
-                <span
-                  style={{
-                    fontSize: '10px',
-                    fontWeight: 700,
-                    color: '#94a3b8',
-                    padding: '0 6px',
-                  }}
-                >
-                  Traffic:
-                </span>
-                {TRAFFIC_MODE_OPTIONS.map((opt) => {
-                  const active = trafficMode === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setTrafficMode(opt.id)}
-                      style={{
-                        border: 'none',
-                        borderRadius: '5px',
-                        padding: '3px 7px',
-                        fontSize: '10px',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                        background: active ? '#f59e0b' : 'transparent',
-                        color: active ? '#090d16' : '#cbd5e1',
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
 
               <button
                 type="button"
@@ -3603,17 +3528,35 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
                 title="Flash High-Beam & Dual-Tone Horn [H] to make fast-lane cars yield"
                 style={{
                   borderRadius: '7px',
-                  padding: '4px 9px',
+                  padding: '5px 9px',
                   fontSize: '10px',
                   fontWeight: 800,
                   cursor: 'pointer',
-                  background: 'rgba(15, 23, 42, 0.88)',
+                  background: 'rgba(15, 23, 42, 0.9)',
                   border: '1px solid rgba(250, 204, 21, 0.5)',
                   color: '#fde68a',
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                 }}
               >
                 [H] Horn / Pass
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                title="Enter True Fullscreen Racing Mode [F]"
+                style={{
+                  borderRadius: '7px',
+                  padding: '5px 11px',
+                  fontSize: '10.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  background: 'rgba(14, 165, 233, 0.24)',
+                  border: '1.5px solid #38bdf8',
+                  color: '#f0f9ff',
+                  boxShadow: '0 0 12px rgba(56, 189, 248, 0.32)',
+                }}
+              >
+                ⛶ Fullscreen [F]
               </button>
             </div>
           </div>
@@ -3623,7 +3566,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       {/* Ultra-Minimal Fullscreen Racing HUD (Only Shown in Fullscreen / Pure Game Mode) */}
       {isFullscreen && (
         <>
-          {/* Subtle Top-Right Exit Fullscreen Icon Button */}
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -3648,7 +3590,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
             ✕ Exit [F]
           </button>
 
-          {/* Side-Anchored Frameless Giant Gear & Vertical 3px RPM Pod (Right Side) */}
+          {/* Side-Anchored Frameless Giant Gear & Vertical 3px RPM Pod */}
           <div
             style={{
               position: 'absolute',
@@ -3672,7 +3614,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
                 gap: '4px',
               }}
             >
-              {/* Giant Tabular-Nums Gear Readout */}
               <div
                 ref={fsGearTextRef}
                 style={{
@@ -3687,7 +3628,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
                 {gearIndex === 0 ? 'N' : gearIndex}
               </div>
 
-              {/* Digital km/h Readout */}
               <div
                 style={{
                   display: 'flex',
@@ -3718,7 +3658,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
                 </span>
               </div>
 
-              {/* Minimal Conditional Status Pills (Only visible when active) */}
               <div
                 style={{
                   display: 'flex',
@@ -3779,7 +3718,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
               </div>
             </div>
 
-            {/* Slim 3px-Wide Vertical RPM Bar + Redline Tick flanking outer edge */}
             <div
               style={{
                 position: 'relative',
@@ -3803,7 +3741,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
                   boxShadow: '0 0 10px rgba(248, 250, 252, 0.5)',
                 }}
               />
-              {/* Redline Tick Marker */}
               <div
                 ref={fsRpmRedlineTickRef}
                 style={{
@@ -3819,7 +3756,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
             </div>
           </div>
 
-          {/* Whisper-Minimal Keyboard Controls Strip (Bottom Center, Auto-Dims to 35% > 30 km/h) */}
           <div ref={fsKeyStripRef} className="fs-keycap-strip" style={{ opacity: 0.9 }}>
             {FULLSCREEN_KEYCAPS.map((item, idx) => (
               <React.Fragment key={item.id}>

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
   BloomEffect,
@@ -15,6 +15,16 @@ import type { RoadCameraMode, RoadRouteId } from '../../data/routes';
 import type { ChassisState } from '../../physics/chassis';
 import { getSharedRevLimiterState } from '../../physics/drivetrain';
 import type { EngineRunState } from '../../physics/drivetrain';
+import {
+  createTrafficPoolController,
+  getDefaultTrafficModeForRoute,
+  MAX_TRAFFIC_VEHICLES,
+} from '../../physics/traffic';
+import type {
+  TrafficArchetype,
+  TrafficLiveryVariant,
+  TrafficMode,
+} from '../../physics/traffic';
 import { createProceduralTextureLibrary } from '../../graphics/proceduralTextures';
 import { createBikeConsoleRenderer } from '../../graphics/bikeConsoleRenderer';
 import { buildStylizedBikeMesh } from '../../graphics/bikeModelBuilder';
@@ -64,18 +74,29 @@ const TIRE_SCRUB_COUNT = 56;
 const CURB_SHAKE_HZ = 24;
 const PERFECT_SHIFT_FOV_PUNCH_DEG = 2.5;
 const PERFECT_SHIFT_FOV_PUNCH_SEC = 0.35;
+const HORN_PASS_FLASH_SEC = 0.32;
 
-interface CurbThrumAudio {
-  update: (active: boolean, speedKph: number) => void;
+const TRAFFIC_MODE_OPTIONS: readonly { id: TrafficMode; label: string }[] = [
+  { id: 'off', label: 'Off' },
+  { id: 'cruising', label: 'Cruising' },
+  { id: 'rush', label: 'NH-66 Rush' },
+];
+
+interface RoadEffectsAudio {
+  updateCurbThrum: (active: boolean, speedKph: number) => void;
+  triggerNearMissWhoosh: (side: -1 | 1, relSpeedKph: number) => void;
+  triggerMotorcycleHorn: () => void;
   dispose: () => void;
 }
 
-function createCurbThrumAudio(): CurbThrumAudio {
+function createRoadEffectsAudio(): RoadEffectsAudio {
   let ctx: AudioContext | null = null;
-  let gainNode: GainNode | null = null;
-  let carrierOsc: OscillatorNode | null = null;
-  let lfoOsc: OscillatorNode | null = null;
+  let noiseBuffer: AudioBuffer | null = null;
+  let curbMasterGain: GainNode | null = null;
+  let curbCarrierOsc: OscillatorNode | null = null;
+  let curbLfoOsc: OscillatorNode | null = null;
   let started = false;
+  let lastHornTimeSec = -1;
 
   const ensureStarted = (): boolean => {
     if (started && ctx) {
@@ -92,6 +113,16 @@ function createCurbThrumAudio(): CurbThrumAudio {
     }
     try {
       const audioCtx = new AudioCtx();
+
+      // Pre-build reusable white-noise buffer for zero-KB Doppler air-whoosh transients
+      const bufLen = Math.floor(audioCtx.sampleRate * 0.6);
+      const buf = audioCtx.createBuffer(1, bufLen, audioCtx.sampleRate);
+      const chData = buf.getChannelData(0);
+      for (let i = 0; i < bufLen; i++) {
+        chData[i] = Math.random() * 2 - 1;
+      }
+
+      // 24 Hz Curb tire-thrum rig
       const osc = audioCtx.createOscillator();
       osc.type = 'triangle';
       osc.frequency.value = 54;
@@ -125,9 +156,10 @@ function createCurbThrumAudio(): CurbThrumAudio {
       lfo.start();
 
       ctx = audioCtx;
-      gainNode = master;
-      carrierOsc = osc;
-      lfoOsc = lfo;
+      noiseBuffer = buf;
+      curbMasterGain = master;
+      curbCarrierOsc = osc;
+      curbLfoOsc = lfo;
       started = true;
       return true;
     } catch {
@@ -136,35 +168,342 @@ function createCurbThrumAudio(): CurbThrumAudio {
   };
 
   return {
-    update: (active: boolean, speedKph: number) => {
+    updateCurbThrum: (active: boolean, speedKph: number) => {
       if (!active || speedKph < 8) {
-        if (ctx && gainNode) {
-          gainNode.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.025);
+        if (ctx && curbMasterGain) {
+          curbMasterGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.025);
         }
         return;
       }
-      if (!ensureStarted() || !ctx || !gainNode || !carrierOsc || !lfoOsc) {
+      if (!ensureStarted() || !ctx || !curbMasterGain || !curbCarrierOsc || !curbLfoOsc) {
         return;
       }
       const now = ctx.currentTime;
       const speedRatio = Math.max(0.2, Math.min(1, speedKph / 130));
-      carrierOsc.frequency.setTargetAtTime(44 + speedRatio * 28, now, 0.03);
-      lfoOsc.frequency.setTargetAtTime(CURB_SHAKE_HZ, now, 0.02);
-      gainNode.gain.setTargetAtTime(0.045 + speedRatio * 0.04, now, 0.02);
+      curbCarrierOsc.frequency.setTargetAtTime(44 + speedRatio * 28, now, 0.03);
+      curbLfoOsc.frequency.setTargetAtTime(CURB_SHAKE_HZ, now, 0.02);
+      curbMasterGain.gain.setTargetAtTime(0.045 + speedRatio * 0.04, now, 0.02);
+    },
+    triggerNearMissWhoosh: (side: -1 | 1, relSpeedKph: number) => {
+      if (!ensureStarted() || !ctx || !noiseBuffer) {
+        return;
+      }
+      const now = ctx.currentTime;
+      const intensity = Math.max(0.45, Math.min(1.0, relSpeedKph / 120));
+
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuffer;
+
+      // Doppler bandpass frequency sweep: high -> low as vehicle whips past
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = 1.65;
+      bp.frequency.setValueAtTime(1450 + intensity * 650, now);
+      bp.frequency.exponentialRampToValueAtTime(240, now + 0.24);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.22 * intensity, now + 0.045);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.28);
+
+      src.connect(bp);
+      bp.connect(gain);
+
+      if (typeof ctx.createStereoPanner === 'function') {
+        const panner = ctx.createStereoPanner();
+        panner.pan.setValueAtTime(side * 0.82, now);
+        panner.pan.linearRampToValueAtTime(side * 0.25, now + 0.24);
+        gain.connect(panner);
+        panner.connect(ctx.destination);
+      } else {
+        gain.connect(ctx.destination);
+      }
+
+      src.start(now, 0, 0.3);
+    },
+    triggerMotorcycleHorn: () => {
+      if (!ensureStarted() || !ctx) {
+        return;
+      }
+      const now = ctx.currentTime;
+      if (now - lastHornTimeSec < 0.22) {
+        return;
+      }
+      lastHornTimeSec = now;
+
+      // Dual-tone Indian motorcycle disc horn (410 Hz + 510 Hz)
+      const freqs: readonly [number, number] = [410, 510];
+      const hornFilter = ctx.createBiquadFilter();
+      hornFilter.type = 'bandpass';
+      hornFilter.frequency.value = 1150;
+      hornFilter.Q.value = 0.9;
+
+      const hornGain = ctx.createGain();
+      hornGain.gain.setValueAtTime(0.0005, now);
+      hornGain.gain.linearRampToValueAtTime(0.11, now + 0.012);
+      hornGain.gain.setValueAtTime(0.11, now + 0.16);
+      hornGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
+
+      hornFilter.connect(hornGain);
+      hornGain.connect(ctx.destination);
+
+      for (const hz of freqs) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(hz, now);
+        osc.connect(hornFilter);
+        osc.start(now);
+        osc.stop(now + 0.25);
+      }
     },
     dispose: () => {
       try {
-        carrierOsc?.stop();
-        lfoOsc?.stop();
+        curbCarrierOsc?.stop();
+        curbLfoOsc?.stop();
         void ctx?.close();
       } catch {
         // Ignore already-stopped nodes
       }
       ctx = null;
-      gainNode = null;
-      carrierOsc = null;
-      lfoOsc = null;
+      noiseBuffer = null;
+      curbMasterGain = null;
+      curbCarrierOsc = null;
+      curbLfoOsc = null;
       started = false;
+    },
+  };
+}
+
+interface TrafficMeshSlot {
+  root: THREE.Group;
+  archetype: TrafficArchetype;
+  livery: TrafficLiveryVariant;
+  tailLightMat: THREE.MeshStandardMaterial;
+  headlightMat: THREE.MeshStandardMaterial;
+  leftBlinkerMat: THREE.MeshStandardMaterial;
+  rightBlinkerMat: THREE.MeshStandardMaterial;
+  vortexLeft: THREE.Mesh | null;
+  vortexRight: THREE.Mesh | null;
+  vortexMat: THREE.MeshBasicMaterial | null;
+  dispose: () => void;
+}
+
+function buildTrafficVehicleMesh(
+  archetype: TrafficArchetype,
+  livery: TrafficLiveryVariant,
+  toonGrad: THREE.DataTexture,
+  inkOutlineMat: THREE.MeshBasicMaterial,
+): TrafficMeshSlot {
+  const root = new THREE.Group();
+  const geos: THREE.BufferGeometry[] = [];
+  const mats: THREE.Material[] = [];
+
+  const trackG = <T extends THREE.BufferGeometry>(g: T): T => {
+    geos.push(g);
+    return g;
+  };
+  const trackM = <T extends THREE.Material>(m: T): T => {
+    mats.push(m);
+    return m;
+  };
+
+  const makeToon = (hex: number): THREE.MeshToonMaterial =>
+    trackM(new THREE.MeshToonMaterial({ color: hex, gradientMap: toonGrad }));
+
+  const addBox = (
+    w: number,
+    h: number,
+    l: number,
+    x: number,
+    y: number,
+    z: number,
+    mat: THREE.Material,
+    outlineScale = 1.04,
+  ): THREE.Mesh => {
+    const geo = trackG(new THREE.BoxGeometry(w, h, l));
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, y, z);
+    mesh.castShadow = true;
+    const hull = new THREE.Mesh(geo, inkOutlineMat);
+    hull.scale.setScalar(outlineScale);
+    mesh.add(hull);
+    root.add(mesh);
+    return mesh;
+  };
+
+  const glassMat = makeToon(0x0f172a);
+  const wheelMat = makeToon(0x11151d);
+  const bumperMat = makeToon(0x1e293b);
+
+  const tailLightMat = trackM(
+    new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0xef4444,
+      emissiveIntensity: 1.8,
+      roughness: 0.2,
+    }),
+  );
+  const headlightMat = trackM(
+    new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0xe2e8f0,
+      emissiveIntensity: 1.4,
+      roughness: 0.15,
+    }),
+  );
+  const leftBlinkerMat = trackM(
+    new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.15,
+      roughness: 0.25,
+    }),
+  );
+  const rightBlinkerMat = trackM(
+    new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.15,
+      roughness: 0.25,
+    }),
+  );
+
+  let widthM = 1.75;
+  let lengthM = 3.9;
+  let lightY = 0.68;
+  let vortexLeft: THREE.Mesh | null = null;
+  let vortexRight: THREE.Mesh | null = null;
+  let vortexMat: THREE.MeshBasicMaterial | null = null;
+
+  if (archetype === 'hatchback') {
+    widthM = 1.75;
+    lengthM = 3.9;
+    lightY = 0.66;
+    const bodyMat = makeToon(livery === 0 ? 0xe2e8f0 : 0x38bdf8);
+    addBox(1.72, 0.62, 3.85, 0, 0.56, 0, bodyMat, 1.035);
+    addBox(1.48, 0.52, 2.05, 0, 1.1, 0.22, bodyMat, 1.04);
+    addBox(1.5, 0.36, 1.75, 0, 1.12, 0.18, glassMat, 1.01);
+  } else if (archetype === 'suv') {
+    widthM = 1.95;
+    lengthM = 4.6;
+    lightY = 0.84;
+    const bodyMat = makeToon(livery === 0 ? 0x334155 : 0xd97706);
+    addBox(1.92, 0.78, 4.55, 0, 0.68, 0, bodyMat, 1.035);
+    addBox(1.74, 0.62, 2.8, 0, 1.34, 0.28, bodyMat, 1.035);
+    addBox(1.76, 0.42, 2.5, 0, 1.36, 0.25, glassMat, 1.01);
+  } else if (archetype === 'bus') {
+    // Iconic Kerala Express (Red/Cream) or Malabar Coach (Green/White)
+    widthM = 2.45;
+    lengthM = 10.2;
+    lightY = 0.92;
+    const lowerMat = makeToon(livery === 0 ? 0xdc2626 : 0x15803d);
+    const upperMat = makeToon(livery === 0 ? 0xfef3c7 : 0xf8fafc);
+    const destBoardMat = trackM(
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 2.6,
+        roughness: 0.2,
+      }),
+    );
+    addBox(2.42, 1.32, 10.1, 0, 0.96, 0, lowerMat, 1.022);
+    addBox(2.4, 1.36, 10.0, 0, 2.28, 0, upperMat, 1.022);
+    // Tinted panoramic side & rear windows
+    addBox(2.44, 0.72, 8.9, 0, 2.22, 0.15, glassMat, 1.005);
+    // Glowing amber destination header board (front & rear)
+    const destGeo = trackG(new THREE.BoxGeometry(1.55, 0.26, 0.08));
+    const destFront = new THREE.Mesh(destGeo, destBoardMat);
+    destFront.position.set(0, 2.86, -5.06);
+    const destRear = new THREE.Mesh(destGeo, destBoardMat);
+    destRear.position.set(0, 2.86, 5.06);
+    root.add(destFront, destRear);
+  } else {
+    // Heavy Goods Lorry
+    widthM = 2.4;
+    lengthM = 8.5;
+    lightY = 0.85;
+    const cabMat = makeToon(livery === 0 ? 0xf59e0b : 0xb91c1c);
+    const cargoMat = makeToon(livery === 0 ? 0x475569 : 0x3f6212);
+    // Forward cab
+    addBox(2.3, 1.85, 2.15, 0, 1.35, -3.12, cabMat, 1.03);
+    addBox(2.32, 0.65, 1.6, 0, 1.78, -3.32, glassMat, 1.01);
+    // Rear cargo box / tarpaulin load
+    addBox(2.38, 2.2, 6.05, 0, 1.75, 1.15, cargoMat, 1.025);
+    addBox(2.26, 0.24, 6.1, 0, 0.56, 1.15, bumperMat, 1.03);
+  }
+
+  // Wheels (4 for cars/SUVs, 6 for bus/lorry)
+  const wheelGeo = trackG(new THREE.CylinderGeometry(0.36, 0.36, 0.24, 12));
+  wheelGeo.rotateZ(Math.PI / 2);
+  const wheelZs =
+    archetype === 'bus' || archetype === 'lorry'
+      ? [-lengthM * 0.34, lengthM * 0.2, lengthM * 0.36]
+      : [-lengthM * 0.3, lengthM * 0.3];
+  for (const wz of wheelZs) {
+    for (const side of [-1, 1] as const) {
+      const wMesh = new THREE.Mesh(wheelGeo, wheelMat);
+      wMesh.position.set(side * (widthM * 0.46), 0.36, wz);
+      root.add(wMesh);
+    }
+  }
+
+  // Rear Tail Lamps, Front Headlights & Blinking Amber LED Indicators
+  const tailGeo = trackG(new THREE.BoxGeometry(archetype === 'bus' ? 0.52 : 0.34, 0.14, 0.08));
+  const headGeo = trackG(new THREE.BoxGeometry(0.38, 0.16, 0.08));
+  const blinkGeo = trackG(new THREE.BoxGeometry(0.16, 0.14, 0.09));
+
+  const halfL = lengthM * 0.5;
+  const lampX = widthM * 0.36;
+  for (const side of [-1, 1] as const) {
+    const tail = new THREE.Mesh(tailGeo, tailLightMat);
+    tail.position.set(side * lampX, lightY, halfL + 0.02);
+    const head = new THREE.Mesh(headGeo, headlightMat);
+    head.position.set(side * lampX, lightY, -halfL - 0.02);
+
+    const bMat = side === -1 ? leftBlinkerMat : rightBlinkerMat;
+    const blinkRear = new THREE.Mesh(blinkGeo, bMat);
+    blinkRear.position.set(side * (widthM * 0.46), lightY, halfL + 0.03);
+    const blinkFront = new THREE.Mesh(blinkGeo, bMat);
+    blinkFront.position.set(side * (widthM * 0.46), lightY, -halfL - 0.03);
+    root.add(tail, head, blinkRear, blinkFront);
+  }
+
+  // Subtle white aerodynamic slipstream vortex ribbons streaming off rear corners of buses/trucks/SUVs
+  if (archetype === 'bus' || archetype === 'lorry' || archetype === 'suv') {
+    vortexMat = trackM(
+      new THREE.MeshBasicMaterial({
+        color: 0xe2e8f0,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    const vGeo = trackG(new THREE.PlaneGeometry(0.16, 9.5));
+    vGeo.rotateX(-Math.PI / 2);
+    vortexLeft = new THREE.Mesh(vGeo, vortexMat);
+    vortexLeft.position.set(-widthM * 0.48, archetype === 'suv' ? 1.25 : 2.35, halfL + 4.8);
+    vortexLeft.visible = false;
+    vortexRight = new THREE.Mesh(vGeo, vortexMat);
+    vortexRight.position.set(widthM * 0.48, archetype === 'suv' ? 1.25 : 2.35, halfL + 4.8);
+    vortexRight.visible = false;
+    root.add(vortexLeft, vortexRight);
+  }
+
+  return {
+    root,
+    archetype,
+    livery,
+    tailLightMat,
+    headlightMat,
+    leftBlinkerMat,
+    rightBlinkerMat,
+    vortexLeft,
+    vortexRight,
+    vortexMat,
+    dispose: () => {
+      geos.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
     },
   };
 }
@@ -172,15 +511,15 @@ function createCurbThrumAudio(): CurbThrumAudio {
 function getBikeTankColorHex(presetId: string): number {
   switch (presetId) {
     case 'cb350-single':
-      return 0x14532d; // Honda Heritage Deep Green
+      return 0x14532d;
     case 'ronin-225-single':
-      return 0x334155; // TVS Charcoal Scrambler
+      return 0x334155;
     case 'duke-390-single':
-      return 0xff6600; // KTM Racing Orange
+      return 0xff6600;
     case 'interceptor-650-twin':
-      return 0xf8fafc; // RE Baker Express White
+      return 0xf8fafc;
     case 'z900-inline4':
-      return 0x1e293b; // Kawasaki Sugomi Dark Metallic
+      return 0x1e293b;
     default:
       return 0xf59e0b;
   }
@@ -228,6 +567,49 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
   const warningBannerRef = useRef<HTMLDivElement | null>(null);
   const perfectShiftToastRef = useRef<HTMLDivElement | null>(null);
   const apexCarveToastRef = useRef<HTMLDivElement | null>(null);
+  const slipstreamPillRef = useRef<HTMLDivElement | null>(null);
+  const flowStreakPillRef = useRef<HTMLDivElement | null>(null);
+  const nearMissToastRef = useRef<HTMLDivElement | null>(null);
+
+  const [trafficMode, setTrafficMode] = useState<TrafficMode>(() =>
+    getDefaultTrafficModeForRoute(routeId),
+  );
+  const trafficModeRef = useRef<TrafficMode>(getDefaultTrafficModeForRoute(routeId));
+  const hornFlashTimerRef = useRef<number>(0);
+  const hornAudioTriggerRef = useRef<(() => void) | null>(null);
+
+  // Sync default traffic density when route changes (Off on Dyno Strip, Cruising on Highways)
+  useEffect(() => {
+    const nextDefault = getDefaultTrafficModeForRoute(routeId);
+    setTrafficMode(nextDefault);
+    trafficModeRef.current = nextDefault;
+  }, [routeId]);
+
+  useEffect(() => {
+    trafficModeRef.current = trafficMode;
+  }, [trafficMode]);
+
+  // Momentary [H] Horn / Pass-Flash trigger (flashes high-beam + dual-tone horn + yields fast-lane cars)
+  const triggerHornPass = (): void => {
+    hornFlashTimerRef.current = HORN_PASS_FLASH_SEC;
+    hornAudioTriggerRef.current?.();
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'KeyH' || e.repeat) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      triggerHornPass();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Orbit Camera 4 interactive drag state
   const orbitRef = useRef({
@@ -337,7 +719,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const track = createDynamicTrackSystem(textures);
     scene.add(track.group);
 
-    // 4. Shared Cel-Shaded Materials for POV Cockpit & Builder
+    // 4. Shared Cel-Shaded Materials for POV Cockpit, Bike & Traffic Vehicles
     const inkOutlineMat = new THREE.MeshBasicMaterial({
       color: 0x09090b,
       side: THREE.BackSide,
@@ -407,7 +789,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     bikePitchGroup.add(headlightSpot, headlightTarget);
     headlightSpot.target = headlightTarget;
 
-    // Modular Per-Bike 3D Chassis Container (rebuilt when bike or exhaust changes!)
+    // Modular Per-Bike 3D Chassis Container
     const exteriorHost = new THREE.Group();
     bikePitchGroup.add(exteriorHost);
     let activeBikeRig: BuiltBikeRig | null = null;
@@ -445,7 +827,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     addInkOutline(povTankCrown, inkOutlineMat, 1.04);
     povCockpitGroup.add(povTankCrown);
 
-    // KTM 390 Peripheral Cue: Sharp KTM Orange forward tank-shroud tips in lower POV
     const ktmShroudCueGroup = new THREE.Group();
     const ktmShroudTipGeo = new THREE.BoxGeometry(0.055, 0.12, 0.34);
     for (const side of [-1, 1] as const) {
@@ -457,7 +838,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     }
     povCockpitGroup.add(ktmShroudCueGroup);
 
-    // CNC Triple-Clamp & Morphing Fork Caps
     const tripleClamp = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.038, 0.11), cncMetalToonMat);
     addInkOutline(tripleClamp, inkOutlineMat, 1.06);
     povCockpitGroup.add(tripleClamp);
@@ -471,7 +851,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     addInkOutline(rightForkCap, inkOutlineMat, 1.1);
     povCockpitGroup.add(leftForkCap, rightForkCap);
 
-    // Tapered Fat-Bar Handlebars
     const handlebarCenter = new THREE.Mesh(
       new THREE.CylinderGeometry(0.017, 0.017, 0.24, 14),
       darkAnodizedToonMat,
@@ -499,7 +878,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     addInkOutline(rightBar, inkOutlineMat, 1.12);
     povCockpitGroup.add(handlebarCenter, leftBar, rightBar);
 
-    // Interceptor 650 Peripheral Cue: Welded Scrambler Cross-Brace Strut + Padded Roll
     const reCrossBraceGroup = new THREE.Group();
     const braceBar = new THREE.Mesh(
       new THREE.CylinderGeometry(0.008, 0.008, 0.36, 10),
@@ -517,7 +895,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     reCrossBraceGroup.add(braceBar, bracePad);
     povCockpitGroup.add(reCrossBraceGroup);
 
-    // Grips & Articulated Levers
     const gripGeo = new THREE.CylinderGeometry(0.021, 0.021, 0.16, 14);
     gripGeo.rotateZ(Math.PI / 2);
     const leftGrip = new THREE.Mesh(gripGeo, tireToonMat);
@@ -582,7 +959,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     fluidCap.position.set(0.185, 0.096, -0.01);
     povCockpitGroup.add(fluidCup, fluidCap);
 
-    // Mirror Variant A: Tall Round Chrome Stalk Mirrors
     const stalkMirrorsGroup = new THREE.Group();
     const stalkGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.13, 8);
     const mirrorGeo = new THREE.CylinderGeometry(0.052, 0.052, 0.014, 18);
@@ -598,7 +974,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     }
     povCockpitGroup.add(stalkMirrorsGroup);
 
-    // Mirror Variant B: Aggressive Outer Bar-End Mirrors (Z900)
     const barEndMirrorsGroup = new THREE.Group();
     for (const side of [-1, 1] as const) {
       const arm = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.08, 0.015), darkAnodizedToonMat);
@@ -712,7 +1087,33 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     }
     povCockpitGroup.add(z900Housing);
 
-    // 6. GPU InstancedMesh: Alternating Red-and-White 3D Painted Rumble Curbs (±3.8m..±4.5m)
+    // 6. Highway Traffic Pool & Cel-Shaded 3D Vehicle Mesh Pool (14 slots)
+    const trafficController = createTrafficPoolController();
+    const trafficGroup = new THREE.Group();
+    scene.add(trafficGroup);
+    const trafficMeshes: (TrafficMeshSlot | null)[] = new Array(MAX_TRAFFIC_VEHICLES).fill(null);
+
+    const ensureTrafficSlotMesh = (
+      slotIdx: number,
+      archetype: TrafficArchetype,
+      livery: TrafficLiveryVariant,
+    ): TrafficMeshSlot => {
+      const existing = trafficMeshes[slotIdx];
+      if (existing && existing.archetype === archetype && existing.livery === livery) {
+        return existing;
+      }
+      if (existing) {
+        trafficGroup.remove(existing.root);
+        existing.dispose();
+      }
+      const built = buildTrafficVehicleMesh(archetype, livery, toonGrad, inkOutlineMat);
+      built.root.visible = false;
+      trafficGroup.add(built.root);
+      trafficMeshes[slotIdx] = built;
+      return built;
+    };
+
+    // 7. GPU InstancedMesh: Alternating Red-and-White 3D Painted Rumble Curbs (±3.8m..±4.5m)
     const apexCurbGeo = new THREE.BoxGeometry(0.68, 0.065, 2.55);
     const apexCurbRedMat = new THREE.MeshToonMaterial({
       color: 0xdc2626,
@@ -732,7 +1133,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     apexCurbWhiteInst.frustumCulled = false;
     scene.add(apexCurbRedInst, apexCurbWhiteInst);
 
-    // 7. GPU InstancedMesh: Twin Tire-Scrub Ribbons (Cam 2 / Cam 3 at deep lean > 34°)
+    // 8. GPU InstancedMesh: Twin Tire-Scrub Ribbons (Cam 2 / Cam 3 at deep lean > 34°)
     const scrubGeo = new THREE.PlaneGeometry(0.16, 1.05);
     scrubGeo.rotateX(-Math.PI / 2);
     const scrubMat = new THREE.MeshBasicMaterial({
@@ -750,7 +1151,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     let scrubCursor = 0;
     let scrubSpawnAccum = 0;
 
-    // 8. GPU InstancedMesh: Monsoon Wet Rain Streaks
+    // 9. GPU InstancedMesh: Monsoon Wet Rain Streaks
     const rainGeo = new THREE.BoxGeometry(0.012, 0.65, 0.012);
     const rainMat = new THREE.MeshBasicMaterial({
       color: 0xbae6fd,
@@ -770,7 +1171,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       rainPos[i * 3 + 2] = -Math.random() * 34;
     }
 
-    // 9. GPU InstancedMesh: Rear Tire Slip Smoke Particles
+    // 10. GPU InstancedMesh: Rear Tire Slip Smoke Particles
     const smokeGeo = new THREE.IcosahedronGeometry(0.16, 1);
     const smokeMat = new THREE.MeshBasicMaterial({
       color: 0xcbd5e1,
@@ -786,10 +1187,13 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const smokePos = new Float32Array(SMOKE_COUNT * 3);
     let smokeCursor = 0;
 
-    // 10. Low-frequency 24 Hz Curb Tire-Thrum Web Audio synthesizer
-    const curbThrum = createCurbThrumAudio();
+    // 11. Web Audio Curb Thrum + Doppler Near-Miss Whoosh + Dual-Tone Motorcycle Horn
+    const roadAudio = createRoadEffectsAudio();
+    hornAudioTriggerRef.current = () => {
+      roadAudio.triggerMotorcycleHorn();
+    };
 
-    // 11. HDR Post-Processing Composer
+    // 12. HDR Post-Processing Composer
     const composer = new EffectComposer(renderer, {
       frameBufferType: THREE.HalfFloatType,
     });
@@ -815,7 +1219,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     composer.addPass(renderPass);
     composer.addPass(effectPass);
 
-    // Pointer Drag handlers for Cam 4 (360° Free-Orbit / Rolling Beauty Cam)
+    // Pointer Drag handlers for Cam 4 (360° Free-Orbit)
     const domEl = renderer.domElement;
     const onPointerDown = (e: PointerEvent) => {
       if (configRef.current.cameraMode !== 'orbit') return;
@@ -869,7 +1273,36 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       speedFxCanvasRef.current.height = height;
     }
 
+    // Scratch spline arrays to project traffic vehicles cleanly onto curving 3D road
+    const SPLINE_SAMPLES = 78;
+    const SPLINE_STEP_M = 3.2;
+    const SPLINE_BEHIND = 9;
+    const spX = new Float32Array(SPLINE_SAMPLES);
+    const spY = new Float32Array(SPLINE_SAMPLES);
+    const spZ = new Float32Array(SPLINE_SAMPLES);
+    const spYaw = new Float32Array(SPLINE_SAMPLES);
+
+    const sampleSplineAtRelDist = (
+      relDistM: number,
+      lateralM: number,
+      outPos: THREE.Vector3,
+    ): number => {
+      const fIdx = SPLINE_BEHIND + relDistM / SPLINE_STEP_M;
+      const clamped = Math.max(0, Math.min(SPLINE_SAMPLES - 1.001, fIdx));
+      const i0 = Math.floor(clamped);
+      const frac = clamped - i0;
+      const cx = spX[i0] + (spX[i0 + 1] - spX[i0]) * frac;
+      const cy = spY[i0] + (spY[i0 + 1] - spY[i0]) * frac;
+      const cz = spZ[i0] + (spZ[i0 + 1] - spZ[i0]) * frac;
+      const yaw = spYaw[i0] + (spYaw[i0 + 1] - spYaw[i0]) * frac;
+      const rightX = Math.cos(yaw);
+      const rightZ = Math.sin(yaw);
+      outPos.set(cx + rightX * lateralM, cy, cz + rightZ * lateralM);
+      return yaw;
+    };
+
     const chasePos = new THREE.Vector3(0, 1.35, 2.35);
+    const vehPosScratch = new THREE.Vector3();
     const dummy = new THREE.Object3D();
 
     let rafId = 0;
@@ -883,6 +1316,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     let lastQuality: GraphicsQuality | null = null;
     let lastSeenPerfectShiftSeq = getSharedRevLimiterState().perfectShiftSeq;
     let perfectShiftFovTimerSec = 0;
+    let nearMissToastTimerSec = 0;
     const startTs = performance.now();
 
     const animate = (now: number) => {
@@ -913,7 +1347,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         sunLight.castShadow = curQuality === 'ultra';
       }
 
-      // Rebuild custom 3D motorcycle chassis & morph POV peripheral cues on bike or exhaust swap
       if (lastPresetId !== p.id || lastExhaustId !== ex.id) {
         const bikeChanged = lastPresetId !== p.id;
         lastPresetId = p.id;
@@ -951,7 +1384,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const curThrottle = liveRefs.throttleRef.current;
       const curClutchEng = liveRefs.clutchEngagementRef.current;
       const ch = liveRefs.chassisRef.current;
-      const lateralOffsetM = Number.isFinite(ch.lateralOffsetM) ? ch.lateralOffsetM : ch.laneOffsetM;
+      let lateralOffsetM = Number.isFinite(ch.lateralOffsetM) ? ch.lateralOffsetM : ch.laneOffsetM;
 
       // Apply off-road gravel / rumble-curb rolling drag naturally to live forward speed
       if (ch.surfaceDragDecelMps2 > 0 && liveRefs.speedMpsRef.current > 0.5) {
@@ -959,6 +1392,43 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           0,
           liveRefs.speedMpsRef.current - ch.surfaceDragDecelMps2 * dt,
         );
+      }
+
+      // Momentary [H] Horn / Pass-Flash timer
+      hornFlashTimerRef.current = Math.max(0, hornFlashTimerRef.current - dt);
+      const hornFlashActive = hornFlashTimerRef.current > 0;
+
+      // Step Highway Traffic, Slipstream Draft, Near-Miss Streak & Scrape Recovery
+      const trafficOut = trafficController.step({
+        dt,
+        routeId: rId,
+        manualInclinePct: manIncline,
+        bikeDistanceM: ch.distanceM,
+        bikeLateralM: lateralOffsetM,
+        bikeSpeedMps: liveRefs.speedMpsRef.current,
+        trafficMode: trafficModeRef.current,
+        hornFlashActive,
+      });
+
+      if (trafficOut.nearMissTriggered) {
+        nearMissToastTimerSec = 1.25;
+        roadAudio.triggerNearMissWhoosh(trafficOut.nearMissSide, trafficOut.nearMissRelSpeedKph);
+      }
+      nearMissToastTimerSec = Math.max(0, nearMissToastTimerSec - dt);
+
+      if (trafficOut.scrapeOccurred) {
+        if (trafficOut.scrapeTargetSpeedMps !== null) {
+          liveRefs.speedMpsRef.current = Math.min(
+            liveRefs.speedMpsRef.current,
+            trafficOut.scrapeTargetSpeedMps,
+          );
+        }
+        if (trafficOut.evasiveLateralNudgeM !== 0) {
+          const nudged = Math.max(-4.3, Math.min(4.3, lateralOffsetM + trafficOut.evasiveLateralNudgeM));
+          lateralOffsetM = nudged;
+          ch.lateralOffsetM = nudged;
+          ch.laneOffsetM = nudged;
+        }
       }
 
       const curSpeedMps = liveRefs.speedMpsRef.current;
@@ -973,7 +1443,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const gttActive = liveRefs.gttActiveRef.current;
       const stallJolt = liveRefs.stallJoltActiveRef.current;
 
-      // Step 1 shared ECU / Perfect Shift state
       const sharedLimiter = getSharedRevLimiterState();
       if (sharedLimiter.perfectShiftSeq !== lastSeenPerfectShiftSeq) {
         lastSeenPerfectShiftSeq = sharedLimiter.perfectShiftSeq;
@@ -989,6 +1458,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         track.setWeather(curWeather);
       }
 
+      const passFlashBoost = hornFlashActive ? 42 : 0;
       if (curWeather === 'night-touge') {
         (scene.background as THREE.Color).setHex(0x03060c);
         fog.color.setHex(0x050912);
@@ -996,10 +1466,10 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         sunLight.intensity = 0.25;
         sunLight.color.setHex(0x64748b);
         hemiLight.intensity = 0.28;
-        headlightSpot.intensity = curHighBeam ? 48 : 26;
-        headlightSpot.angle = curHighBeam ? Math.PI / 4.2 : Math.PI / 5.5;
-        headlightSpot.distance = curHighBeam ? 155 : 95;
-        headlightTarget.position.z = curHighBeam ? -56 : -30;
+        headlightSpot.intensity = (curHighBeam ? 48 : 26) + passFlashBoost;
+        headlightSpot.angle = curHighBeam || hornFlashActive ? Math.PI / 4.0 : Math.PI / 5.5;
+        headlightSpot.distance = curHighBeam || hornFlashActive ? 165 : 95;
+        headlightTarget.position.z = curHighBeam || hornFlashActive ? -60 : -30;
       } else if (curWeather === 'monsoon-wet') {
         (scene.background as THREE.Color).setHex(0x0b131d);
         fog.color.setHex(0x13202e);
@@ -1007,9 +1477,9 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         sunLight.intensity = 1.15;
         sunLight.color.setHex(0x93c5fd);
         hemiLight.intensity = 0.72;
-        headlightSpot.intensity = curHighBeam ? 28 : 14;
-        headlightSpot.distance = curHighBeam ? 120 : 80;
-        headlightTarget.position.z = curHighBeam ? -44 : -26;
+        headlightSpot.intensity = (curHighBeam ? 28 : 14) + passFlashBoost;
+        headlightSpot.distance = curHighBeam || hornFlashActive ? 130 : 80;
+        headlightTarget.position.z = curHighBeam || hornFlashActive ? -48 : -26;
       } else {
         (scene.background as THREE.Color).set(routeProfile.skyTopColor);
         fog.color.set(routeProfile.skyBottomColor);
@@ -1017,60 +1487,121 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         sunLight.intensity = 2.45;
         sunLight.color.setHex(0xffcf99);
         hemiLight.intensity = 0.95;
-        headlightSpot.intensity = curHighBeam ? 18 : 6;
-        headlightSpot.distance = 85;
-        headlightTarget.position.z = -34;
+        headlightSpot.intensity = (curHighBeam ? 18 : 6) + passFlashBoost;
+        headlightSpot.distance = hornFlashActive ? 130 : 85;
+        headlightTarget.position.z = hornFlashActive ? -48 : -34;
       }
 
       track.update(ch.distanceM, rId, manIncline, tSec, curWeather);
 
-      // Update alternating Red-and-White 3D Painted Rumble Curbs along ±4.15m corner apexes/shoulders
+      // Integrate local road spline matching trackBuilder.ts for traffic & apex curbs
+      spX[SPLINE_BEHIND] = 0;
+      spY[SPLINE_BEHIND] = 0;
+      spZ[SPLINE_BEHIND] = 0;
+      spYaw[SPLINE_BEHIND] = 0;
+      {
+        let sx = 0;
+        let sy = 0;
+        let sz = 0;
+        let syaw = 0;
+        for (let i = SPLINE_BEHIND + 1; i < SPLINE_SAMPLES; i++) {
+          const dW = ch.distanceM + (i - SPLINE_BEHIND) * SPLINE_STEP_M;
+          const samp = getRouteSampleAtDistance(rId, dW, manIncline);
+          const pitchR = Math.atan(samp.gradePct / 100);
+          syaw += samp.curvature * 0.0082 * SPLINE_STEP_M;
+          const horiz = SPLINE_STEP_M * Math.cos(pitchR);
+          sx += Math.sin(syaw) * horiz;
+          sy += SPLINE_STEP_M * Math.sin(pitchR);
+          sz -= Math.cos(syaw) * horiz;
+          spX[i] = sx;
+          spY[i] = sy;
+          spZ[i] = sz;
+          spYaw[i] = syaw;
+        }
+        sx = 0;
+        sy = 0;
+        sz = 0;
+        syaw = 0;
+        for (let i = SPLINE_BEHIND - 1; i >= 0; i--) {
+          const dW = Math.max(0, ch.distanceM - (SPLINE_BEHIND - i) * SPLINE_STEP_M);
+          const samp = getRouteSampleAtDistance(rId, dW, manIncline);
+          const pitchR = Math.atan(samp.gradePct / 100);
+          syaw -= samp.curvature * 0.0082 * SPLINE_STEP_M;
+          const horiz = SPLINE_STEP_M * Math.cos(pitchR);
+          sx -= Math.sin(syaw) * horiz;
+          sy -= SPLINE_STEP_M * Math.sin(pitchR);
+          sz += Math.cos(syaw) * horiz;
+          spX[i] = sx;
+          spY[i] = sy;
+          spZ[i] = sz;
+          spYaw[i] = syaw;
+        }
+      }
+
+      // Update Cel-Shaded 3D Highway Traffic Pool
+      const blinkerOn = Math.sin(tSec * Math.PI * 2 * 2.4) > 0;
+      const headlightNightGlow =
+        curWeather === 'night-touge' ? 4.4 : curWeather === 'monsoon-wet' ? 2.8 : 2.1;
+
+      for (let i = 0; i < MAX_TRAFFIC_VEHICLES; i++) {
+        const v = trafficOut.vehicles[i];
+        if (!v.active) {
+          const m = trafficMeshes[i];
+          if (m) m.root.visible = false;
+          continue;
+        }
+        const slotMesh = ensureTrafficSlotMesh(i, v.archetype, v.livery);
+        slotMesh.root.visible = true;
+
+        const relDistM = v.distanceM - ch.distanceM;
+        const yawAtVeh = sampleSplineAtRelDist(relDistM, v.lateralM, vehPosScratch);
+        slotMesh.root.position.copy(vehPosScratch);
+        slotMesh.root.rotation.set(0, -yawAtVeh + (v.oncoming ? Math.PI : 0), 0);
+
+        // HDR Bloom tail/brake lights, oncoming headlights & blinking amber turn indicators
+        slotMesh.tailLightMat.emissiveIntensity = v.braking ? 4.8 : 1.9;
+        slotMesh.headlightMat.emissiveIntensity = v.oncoming ? headlightNightGlow : 1.1;
+        slotMesh.leftBlinkerMat.emissiveIntensity =
+          v.turnSignal === -1 && blinkerOn ? 4.4 : 0.12;
+        slotMesh.rightBlinkerMat.emissiveIntensity =
+          v.turnSignal === 1 && blinkerOn ? 4.4 : 0.12;
+
+        // Subtle aerodynamic slipstream vortex ribbons off rear corners of drafted bus/truck/SUV
+        if (slotMesh.vortexLeft && slotMesh.vortexRight && slotMesh.vortexMat) {
+          const isDraftTarget =
+            trafficOut.inSlipstream && trafficOut.slipstreamVehicleId === v.id;
+          slotMesh.vortexLeft.visible = isDraftTarget;
+          slotMesh.vortexRight.visible = isDraftTarget;
+          if (isDraftTarget) {
+            const pulse = 0.72 + 0.28 * Math.sin(tSec * 28);
+            slotMesh.vortexMat.opacity = Math.min(0.45, trafficOut.draftFactor * 1.1 * pulse);
+          }
+        }
+      }
+
+      // Update alternating Red-and-White 3D Painted Rumble Curbs along ±4.14m corner apexes/shoulders
       let redCount = 0;
       let whiteCount = 0;
       const curbStepM = 2.6;
       const firstCurbD = Math.floor(Math.max(0, ch.distanceM - 10) / curbStepM) * curbStepM;
-      let cx = 0;
-      let cy = 0;
-      let cz = 0;
-      let yaw = 0;
-      const sampleSteps = 56;
-      const stepLen = curbStepM;
       const baseIndex = Math.floor(ch.distanceM / curbStepM);
-
-      // Integrate forward along route spline to place raised alternating red/white curb blocks
-      let prevD = ch.distanceM;
-      for (let s = 0; s < sampleSteps; s++) {
-        const dWorld = firstCurbD + s * stepLen;
-        const deltaD = dWorld - prevD;
+      for (let s = 0; s < 56; s++) {
+        const dWorld = firstCurbD + s * curbStepM;
+        const relD = dWorld - ch.distanceM;
         const samp = getRouteSampleAtDistance(rId, dWorld, manIncline);
-        const pitchRadSeg = Math.atan(samp.gradePct / 100);
-
-        if (s === 0) {
-          cx = 0;
-          cy = deltaD * Math.sin(pitchRadSeg);
-          cz = -deltaD * Math.cos(pitchRadSeg);
-          yaw = 0;
-        } else {
-          yaw += samp.curvature * 0.0082 * deltaD;
-          const horiz = deltaD * Math.cos(pitchRadSeg);
-          cx += Math.sin(yaw) * horiz;
-          cy += deltaD * Math.sin(pitchRadSeg);
-          cz -= Math.cos(yaw) * horiz;
-        }
-        prevD = dWorld;
-
-        const rightX = Math.cos(yaw);
-        const rightZ = Math.sin(yaw);
         const isCorner = Math.abs(samp.curvature) > 0.06;
         const blockIdx = baseIndex + s;
         const isRed = Math.abs(blockIdx) % 2 === 0;
+        const sidesToPlace: readonly number[] = isCorner
+          ? [-1, 1]
+          : Math.abs(blockIdx) % 4 === 0
+            ? [-1, 1]
+            : [];
 
-        // Always render apex/outer curbs on corners, and subtle shoulder markers on straights
-        const sidesToPlace: readonly number[] = isCorner ? [-1, 1] : Math.abs(blockIdx) % 4 === 0 ? [-1, 1] : [];
         for (const side of sidesToPlace) {
-          const lateralCenterM = side * 4.14;
-          dummy.position.set(cx + rightX * lateralCenterM, cy + 0.035, cz + rightZ * lateralCenterM);
-          dummy.rotation.set(0, -yaw, 0);
+          const yawAtCurb = sampleSplineAtRelDist(relD, side * 4.14, vehPosScratch);
+          dummy.position.set(vehPosScratch.x, vehPosScratch.y + 0.035, vehPosScratch.z);
+          dummy.rotation.set(0, -yawAtCurb, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           if (isRed && redCount < APEX_CURB_BLOCKS) {
@@ -1085,7 +1616,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       apexCurbRedInst.instanceMatrix.needsUpdate = true;
       apexCurbWhiteInst.instanceMatrix.needsUpdate = true;
 
-      // Detect new overrun pop event so Interceptor 650 alternates Left/Right twin exhaust flames
       if (flame.timestampMs !== lastFlameTs) {
         lastFlameTs = flame.timestampMs;
         flameAlternateIdx = (flameAlternateIdx + 1) % 2;
@@ -1097,7 +1627,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           ? Math.max(0, 1 - flameAgeMs / 155) * flame.intensity
           : 0;
 
-      // Update active procedural 3D bike rig animations
       const forkDropM = (ch.forkCompressionMm / 1000) * 0.65;
       if (activeBikeRig) {
         activeBikeRig.rearWheelGroup.rotation.x = -ch.wheelAngleRad;
@@ -1110,7 +1639,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           (targetDiscGlow - activeBikeRig.brakeDiscMaterial.emissiveIntensity) * Math.min(1, dt * 6);
 
         activeBikeRig.tailLightMaterial.emissiveIntensity = brakeHeld ? 4.8 : 1.6;
-        activeBikeRig.headlightMaterial.emissiveIntensity = curHighBeam ? 4.4 : 2.2;
+        activeBikeRig.headlightMaterial.emissiveIntensity =
+          curHighBeam || hornFlashActive ? 5.2 : 2.2;
 
         const heatGlow = Math.max(0, Math.min(1, (curRpm - 4000) / 5500));
         for (const cMat of activeBikeRig.exhaustCanisterMaterials) {
@@ -1130,7 +1660,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         });
       }
 
-      // Position 3D bike strictly at lateralOffsetM & roll fully to leanAngleDeg
       bikeRoot.position.set(lateralOffsetM, 0, 0);
       bikeLeanGroup.rotation.z = (-ch.leanAngleDeg * Math.PI) / 180;
       bikePitchGroup.rotation.x = (ch.pitchAngleDeg * Math.PI) / 180;
@@ -1158,8 +1687,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       vibX += curbWaveX;
       vibY += curbWaveY;
 
-      // Low rhythmic Web Audio tire-thrum on painted rumble curbs
-      curbThrum.update(curbActive, Math.abs(curSpeedKph));
+      roadAudio.updateCurbThrum(curbActive, Math.abs(curSpeedKph));
 
       povCockpitGroup.position.set(vibX, 1.0 - forkDropM * 0.55 + vibY, -1.04);
       povCockpitGroup.rotation.y = (-ch.handlebarSteerDeg * Math.PI) / 180;
@@ -1264,14 +1792,13 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         if (scrubSpawnAccum >= 0.032) {
           scrubSpawnAccum = 0;
           const leanSideOffset = Math.sign(ch.leanAngleDeg) * 0.08;
-          // Rear tire contact scrub
           const rIdx = scrubCursor % TIRE_SCRUB_COUNT;
           scrubCursor++;
           scrubLife[rIdx] = 1.0;
           scrubPos[rIdx * 3] = lateralOffsetM - leanSideOffset;
           scrubPos[rIdx * 3 + 1] = 0.016;
           scrubPos[rIdx * 3 + 2] = 0.04;
-          // Front tire twin scrub offset
+
           const fIdx = scrubCursor % TIRE_SCRUB_COUNT;
           scrubCursor++;
           scrubLife[fIdx] = 0.85;
@@ -1327,8 +1854,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         exteriorHost.visible = false;
         povCockpitGroup.visible = true;
 
-        // Ride-5 Style Helmet Cam: 28% Horizon Compensation (rolls 72% of bike lean)
-        // Offset camera.position.x strictly by lateralOffsetM so the bike moves across lanes
         const leanRad = (-ch.leanAngleDeg * Math.PI) / 180;
         const pitchRad = (ch.pitchAngleDeg * Math.PI) / 180;
         const forkDivePitchRad = -forkDropM * 0.34;
@@ -1344,7 +1869,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.rotation.order = 'YXZ';
         camera.rotation.set(-0.1 + wheeliePitchBoost + forkDivePitchRad, 0, leanRad * 0.72);
       } else if (cam === 'side') {
-        // Cam 2: Dynamic 3D Chase Cam
         exteriorHost.visible = true;
         povCockpitGroup.visible = false;
 
@@ -1365,7 +1889,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.lookAt(lateralOffsetM, 0.78, -2.4);
         camera.rotation.z = (-ch.leanAngleDeg * 0.24 * Math.PI) / 180;
       } else if (cam === 'chase') {
-        // Cam 3: Low Side Drivetrain & Exhaust Action Cam
         exteriorHost.visible = true;
         povCockpitGroup.visible = false;
 
@@ -1377,7 +1900,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.rotation.order = 'XYZ';
         camera.lookAt(lateralOffsetM + 0.05, 0.48, -0.62);
       } else {
-        // Cam 4: 360° Free-Orbit / Rolling Beauty Cam
         exteriorHost.visible = true;
         povCockpitGroup.visible = false;
 
@@ -1400,7 +1922,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.lookAt(targetX, targetY, targetZ);
       }
 
-      // Comic / Anime Radial Speed-Streak Lines (>110 km/h, hidden in Orbit showroom cam)
+      // Comic / Anime Radial Speed-Streak Lines (>110 km/h)
       const fxCanvas = speedFxCanvasRef.current;
       if (fxCanvas) {
         const fxCtx = fxCanvas.getContext('2d');
@@ -1432,7 +1954,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
-      // Direct DOM update for floating cockpit toast pills (zero React re-renders)
+      // Direct DOM updates for cockpit toast pills & HUD cues (zero React re-renders)
       if (perfectShiftToastRef.current) {
         const showPerfect =
           sharedLimiter.lastShiftGrade === 'PERFECT' && sharedLimiter.lastShiftGradeTimerSec > 0;
@@ -1442,11 +1964,34 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         apexCarveToastRef.current.style.display =
           ch.inApexCarve && cam !== 'orbit' ? 'inline-flex' : 'none';
       }
+      if (slipstreamPillRef.current) {
+        if (trafficOut.inSlipstream && cam !== 'orbit') {
+          const pct = Math.round(trafficOut.draftFactor * 100);
+          slipstreamPillRef.current.textContent = `SLIPSTREAM -${pct}% DRAG`;
+          slipstreamPillRef.current.style.display = 'inline-flex';
+        } else {
+          slipstreamPillRef.current.style.display = 'none';
+        }
+      }
+      if (flowStreakPillRef.current) {
+        if (trafficOut.nearMissCount > 0 && cam !== 'orbit') {
+          flowStreakPillRef.current.textContent = `FLOW x${trafficOut.flowMultiplier}`;
+          flowStreakPillRef.current.style.display = 'inline-flex';
+        } else {
+          flowStreakPillRef.current.style.display = 'none';
+        }
+      }
+      if (nearMissToastRef.current) {
+        nearMissToastRef.current.style.display =
+          nearMissToastTimerSec > 0 && cam !== 'orbit' ? 'inline-flex' : 'none';
+      }
 
       if (warningBannerRef.current) {
         let msg = '';
         if (cam === 'orbit') {
           msg = '360° ORBIT CAM — DRAG TO INSPECT BIKE (LOCK [L] TO ROLL)';
+        } else if (trafficOut.scrapeAlertActive) {
+          msg = 'CLOSE SCRAPE — STREAK RESET';
         } else if (ch.loopOutWarning) {
           msg = 'LOOP-OUT (>55°) — EASE [W] / TAP BRAKE [S]';
         } else if (ch.frontWheelOffGround) {
@@ -1479,12 +2024,17 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
+      hornAudioTriggerRef.current = null;
       domEl.removeEventListener('pointerdown', onPointerDown);
       domEl.removeEventListener('pointermove', onPointerMove);
       domEl.removeEventListener('pointerup', onPointerUp);
       domEl.removeEventListener('pointercancel', onPointerUp);
       resizeObserver.disconnect();
-      curbThrum.dispose();
+      roadAudio.dispose();
+      trafficController.reset('off');
+      for (const tm of trafficMeshes) {
+        tm?.dispose();
+      }
       if (activeBikeRig) {
         activeBikeRig.dispose();
       }
@@ -1537,24 +2087,168 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     <div className="webgl-viewport-host">
       <div ref={containerRef} className="webgl-canvas-mount" />
       <canvas ref={speedFxCanvasRef} className="speed-lines-overlay" />
+
+      {/* Top-Right Compact Traffic Toggle & [H] Horn / Pass-Flash Controls */}
       <div
         style={{
           position: 'absolute',
-          top: '14px',
+          top: '10px',
+          right: '12px',
+          zIndex: 14,
+          display: 'flex',
+          alignItems: 'center',
+          gap: '6px',
+          flexWrap: 'wrap',
+          justifyContent: 'flex-end',
+        }}
+      >
+        <div
+          role="group"
+          aria-label="Highway Traffic Density"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '2px',
+            padding: '2px',
+            borderRadius: '7px',
+            background: 'rgba(9, 13, 20, 0.86)',
+            border: '1px solid rgba(148, 163, 184, 0.28)',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          }}
+        >
+          <span
+            style={{
+              fontSize: '10px',
+              fontWeight: 700,
+              color: '#94a3b8',
+              padding: '0 6px',
+            }}
+          >
+            Traffic:
+          </span>
+          {TRAFFIC_MODE_OPTIONS.map((opt) => {
+            const active = trafficMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setTrafficMode(opt.id)}
+                style={{
+                  border: 'none',
+                  borderRadius: '5px',
+                  padding: '3px 7px',
+                  fontSize: '10px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  background: active ? '#f59e0b' : 'transparent',
+                  color: active ? '#090d16' : '#cbd5e1',
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onPointerDown={triggerHornPass}
+          title="Flash High-Beam & Dual-Tone Horn [H] to make fast-lane cars yield"
+          style={{
+            borderRadius: '7px',
+            padding: '4px 9px',
+            fontSize: '10px',
+            fontWeight: 800,
+            cursor: 'pointer',
+            background: 'rgba(15, 23, 42, 0.88)',
+            border: '1px solid rgba(250, 204, 21, 0.5)',
+            color: '#fde68a',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          }}
+        >
+          [H] Horn / Pass
+        </button>
+      </div>
+
+      {/* Top-Center Live Flow, Slipstream, Near-Miss, Perfect Shift & Apex Carve HUD Pills */}
+      <div
+        style={{
+          position: 'absolute',
+          top: '12px',
           left: '50%',
           transform: 'translateX(-50%)',
           display: 'flex',
-          gap: '8px',
+          gap: '7px',
           zIndex: 13,
           pointerEvents: 'none',
+          flexWrap: 'wrap',
+          justifyContent: 'center',
+          maxWidth: '58%',
         }}
       >
+        <div
+          ref={slipstreamPillRef}
+          style={{
+            display: 'none',
+            alignItems: 'center',
+            padding: '4px 11px',
+            borderRadius: '999px',
+            background: 'rgba(7, 20, 32, 0.9)',
+            border: '1.5px solid #38bdf8',
+            color: '#e0f2fe',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontSize: '11px',
+            fontWeight: 800,
+            letterSpacing: '0.05em',
+            boxShadow: '0 0 14px rgba(56, 189, 248, 0.42)',
+          }}
+        >
+          SLIPSTREAM -35% DRAG
+        </div>
+        <div
+          ref={flowStreakPillRef}
+          style={{
+            display: 'none',
+            alignItems: 'center',
+            padding: '4px 11px',
+            borderRadius: '999px',
+            background: 'rgba(24, 16, 6, 0.9)',
+            border: '1.5px solid #f59e0b',
+            color: '#fef08a',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontSize: '11px',
+            fontWeight: 800,
+            letterSpacing: '0.06em',
+            boxShadow: '0 0 12px rgba(245, 158, 11, 0.36)',
+          }}
+        >
+          FLOW x1
+        </div>
+        <div
+          ref={nearMissToastRef}
+          style={{
+            display: 'none',
+            alignItems: 'center',
+            padding: '4px 11px',
+            borderRadius: '999px',
+            background: 'rgba(22, 10, 36, 0.9)',
+            border: '1.5px solid #a855f7',
+            color: '#f3e8ff',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontSize: '11px',
+            fontWeight: 800,
+            letterSpacing: '0.06em',
+            boxShadow: '0 0 14px rgba(168, 85, 247, 0.45)',
+          }}
+        >
+          NEAR MISS ⚡
+        </div>
         <div
           ref={perfectShiftToastRef}
           style={{
             display: 'none',
             alignItems: 'center',
-            padding: '5px 12px',
+            padding: '4px 11px',
             borderRadius: '999px',
             background: 'rgba(6, 20, 14, 0.88)',
             border: '1.5px solid #10b981',
@@ -1573,7 +2267,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           style={{
             display: 'none',
             alignItems: 'center',
-            padding: '5px 12px',
+            padding: '4px 11px',
             borderRadius: '999px',
             background: 'rgba(8, 22, 34, 0.86)',
             border: '1.5px solid #38bdf8',
@@ -1588,6 +2282,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           APEX CARVE
         </div>
       </div>
+
       <div ref={warningBannerRef} className="webgl-warning-pill" style={{ display: 'none' }} />
     </div>
   );

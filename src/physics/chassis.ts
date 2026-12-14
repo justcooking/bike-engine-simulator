@@ -2,6 +2,7 @@ import type { EnginePreset } from '../data/engines';
 import { getRouteSampleAtDistance } from '../data/routes';
 import type { RoadRouteId } from '../data/routes';
 import type { EngineRunState } from './drivetrain';
+import { getSharedTrafficTelemetry } from './traffic';
 
 export interface ChassisState {
   distanceM: number;
@@ -26,6 +27,10 @@ export interface ChassisState {
   curbVibration: number; // 1 when riding painted rumble curb, else 0
   surfaceDragDecelMps2: number; // Extra deceleration from curb / rough shoulder gravel
   inApexCarve: boolean; // Clean high-speed cornering (>24° lean, >70 km/h on clean tarmac)
+  inSlipstream: boolean;
+  draftFactor: number; // 0 .. 0.38 aerodynamic drag reduction in traffic wake
+  nearMissCount: number;
+  flowMultiplier: number;
   roadCurvature: number;
   roadSectionLabel: string;
   offRoadWarning: boolean;
@@ -77,6 +82,8 @@ export interface ChassisStepOutput {
   curbVibration: number;
   surfaceDragDecelMps2: number;
   inApexCarve: boolean;
+  inSlipstream: boolean;
+  draftFactor: number;
 }
 
 const GRAVITY = 9.81;
@@ -118,6 +125,10 @@ export function createInitialChassisState(): ChassisState {
     curbVibration: 0,
     surfaceDragDecelMps2: 0,
     inApexCarve: false,
+    inSlipstream: false,
+    draftFactor: 0,
+    nearMissCount: 0,
+    flowMultiplier: 1,
     roadCurvature: 0,
     roadSectionLabel: 'LAUNCH STRAIGHT',
     offRoadWarning: false,
@@ -291,7 +302,6 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
   if (steerSign !== 0) {
     if (steerSign !== state.lastSteerSign) {
       steerHoldSec = dt;
-      // Trigger 90ms physical counter-steer flick in opposite direction on turn initiation above 18 km/h
       if (speedKph > 18) {
         counterSteerFlickTimerSec = COUNTER_STEER_FLICK_SEC;
         counterSteerFlickSign = -steerSign;
@@ -303,7 +313,6 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
     steerHoldSec = 0;
   }
 
-  // Exponential ease-in curve: 0..180ms gives fine 1°..4° lane-trim micro-adjustments
   const easeInFactor =
     steerSign === 0
       ? 0
@@ -311,7 +320,6 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
         ? 0.08 + 0.92 * Math.pow(steerHoldSec / 0.18, 2.35)
         : 1.0;
 
-  // Speed-damped max roll rate: ~120°/s below 40 km/h -> ~54°/s above 140 km/h
   const speedDampT = clamp((speedKph - 40) / 100, 0, 1);
   const maxRollRateDegPerSec = 120 - speedDampT * 66;
   const selfCenterRateDegPerSec = 130;
@@ -325,7 +333,6 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
     const diff = targetLean - leanAngleDeg;
     leanAngleDeg += Math.sign(diff) * Math.min(Math.abs(diff), stepDeg);
   } else {
-    // Smooth gyroscopic self-centering at 130°/s
     const stepDeg = selfCenterRateDegPerSec * dt;
     if (Math.abs(leanAngleDeg) <= stepDeg) {
       leanAngleDeg = 0;
@@ -334,7 +341,6 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
     }
   }
 
-  // Visual handlebar yaw: 90ms counter-steer flick opposite to turn, then settles into lean
   const flickWave =
     counterSteerFlickTimerSec > 0
       ? Math.sin((counterSteerFlickTimerSec / COUNTER_STEER_FLICK_SEC) * Math.PI) *
@@ -351,21 +357,16 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
   const prevLatM = Number.isFinite(state.lateralOffsetM) ? state.lateralOffsetM : state.laneOffsetM;
   const leanRad = (leanAngleDeg * Math.PI) / 180;
 
-  // Trail-braking ([S] while leaning) slightly loads front tire contact patch for sharper turn-in
   const trailBrakeBite =
     input.brakeHeld && Math.abs(leanAngleDeg) > 8 && speedKph > 25 ? 1.12 : 1.0;
 
-  // Inward lateral steering velocity: v_lat_steer ~ tan(leanRad) * speedFactor
   const speedFactor = speedKph > 2 ? Math.min(7.2, speedMps * 0.24) : 0;
   const offRoadGripScale = Math.abs(prevLatM) > ROAD_EDGE_M ? 0.65 : 1.0;
   const steerLateralMps =
     Math.tan(leanRad) * speedFactor * trailBrakeBite * offRoadGripScale;
 
-  // Centrifugal outward push proportional to v_mps² * roadCurvature
-  // Positive roadCurvature (right turn) pushes bike outward to the left (-X)
   const centrifugalDriftMps = -roadCurvature * (speedMps * speedMps) * 0.0052;
 
-  // Soft guardrail guide keeps the bike gently inside ±5.6m without instant crash resets
   let guardrailGuideMps = 0;
   if (Math.abs(prevLatM) > ROAD_EDGE_M + 0.35) {
     const excessM = Math.abs(prevLatM) - (ROAD_EDGE_M + 0.35);
@@ -379,12 +380,10 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
   );
   const absLatM = Math.abs(lateralOffsetM);
 
-  // Rumble Curb (±3.8m..±4.5m) & Rough Shoulder Off-Road (> ±4.5m)
   const onRumbleCurb = absLatM >= RUMBLE_CURB_INNER_M && absLatM <= ROAD_EDGE_M;
   const offRoad = absLatM > ROAD_EDGE_M;
   const curbVibration = onRumbleCurb && speedKph > 4 ? 1 : 0;
 
-  // Rolling drag deceleration: light on rumble curbs, heavy gravel drag off-road
   let surfaceDragDecelMps2 = 0;
   if (offRoad && speedMps > 0.5) {
     const shoulderDepth = clamp((absLatM - ROAD_EDGE_M) / (GUARDRAIL_BOUND_M - ROAD_EDGE_M), 0, 1);
@@ -393,7 +392,6 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
     surfaceDragDecelMps2 = 0.55 + speedMps * 0.025;
   }
 
-  // Corner Apex Bonus: clean high-speed cornering (>24° lean above 70 km/h inside clean tarmac)
   const inApexCarve =
     Math.abs(leanAngleDeg) > 24 &&
     speedKph > 70 &&
@@ -402,6 +400,8 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
     absLatM < RUMBLE_CURB_INNER_M;
 
   const offRoadWarning = (onRumbleCurb || offRoad) && speedKph > 12;
+
+  const trafficTelemetry = getSharedTrafficTelemetry();
 
   const spinBonus = rearWheelSpinning ? 1.45 : 1.0;
   const wheelAngleRad =
@@ -459,6 +459,10 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
       curbVibration,
       surfaceDragDecelMps2,
       inApexCarve,
+      inSlipstream: trafficTelemetry.inSlipstream,
+      draftFactor: trafficTelemetry.draftFactor,
+      nearMissCount: trafficTelemetry.nearMissCount,
+      flowMultiplier: trafficTelemetry.flowMultiplier,
       roadCurvature,
       roadSectionLabel: routeSample.sectionLabel,
       offRoadWarning,
@@ -486,5 +490,7 @@ export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
     curbVibration,
     surfaceDragDecelMps2,
     inApexCarve,
+    inSlipstream: trafficTelemetry.inSlipstream,
+    draftFactor: trafficTelemetry.draftFactor,
   };
 }

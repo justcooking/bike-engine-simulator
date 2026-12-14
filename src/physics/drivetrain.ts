@@ -6,6 +6,7 @@ import {
   resolveExhaustAcoustics,
 } from '../data/exhausts';
 import { computeEngineBrakeTorqueNm, computeLiveTorqueNm } from './dyno';
+import { getSharedTrafficTelemetry } from './traffic';
 import type { RiderInputState } from '../hooks/useRiderControls';
 
 export type DrivetrainMode = 'FREE_REV' | 'ROAD_DYNO';
@@ -399,7 +400,10 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   const tireCircumferenceM = Math.max(0.5, preset.chassis.tireCircumferenceM);
   const tireRadiusM = tireCircumferenceM / (2 * Math.PI);
   const massKg = Math.max(50, preset.chassis.massKg);
-  const dragAreaM2 = preset.chassis.dragAreaM2 ?? 0.42;
+  const baseDragAreaM2 = preset.chassis.dragAreaM2 ?? 0.42;
+  const trafficDraft = clamp(getSharedTrafficTelemetry().draftFactor, 0, 0.38);
+  // Real aerodynamic slipstream: reduces CdA by up to 38% inside a bus/lorry/SUV wake
+  const dragAreaM2 = baseDragAreaM2 * (1 - trafficDraft);
   const crr = preset.chassis.rollingResistanceCoeff ?? 0.015;
   const flywheelInertia = getFlywheelInertiaKgM2(preset);
   const maxClutchTorque =
@@ -562,7 +566,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
   } else if (ecuCutActive) {
     limiterDwellSec += dt;
   } else if (limiterDwellSec > 0 && workingRpm >= limiterBounceFloorRpm) {
-    // Keep accumulating while bouncing continuously against the limiter band
     limiterDwellSec += dt;
   } else {
     limiterDwellSec = 0;
@@ -616,7 +619,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     if (!allowRollback) {
       return { nextSpeed: Math.max(0, candidate), accel: rawAccel };
     }
-    // Clamp hill rollback speed to a realistic -7.5 m/s (-27 km/h)
     return { nextSpeed: clamp(candidate, -7.5, 95), accel: rawAccel };
   };
 
@@ -646,7 +648,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     );
 
     if (ecuCutActive) {
-      // Fuel/ignition cut: net torque drops to closed-throttle engine braking drag
       engineTorqueNm = -fullEngineBrakeTorqueNm;
       engineBrakingTorqueNm = fullEngineBrakeTorqueNm;
     } else {
@@ -673,7 +674,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
         return clamp(workingRpm + flareStep, preset.idleRpm * 0.72, mechanicalOverspeedCeiling);
       }
 
-      // Real flywheel inertia dynamics: d(omega)/dt = netTorque / J_flywheel
       const rpmOverIdle = Math.max(0, workingRpm - preset.idleRpm);
       const revSpan = Math.max(2000, preset.revLimiter.hardCutRpm - preset.idleRpm);
       const windageDragNm = ecuCutActive
@@ -795,7 +795,6 @@ export function stepDrivetrainPhysics(input: DrivetrainStepInput): DrivetrainSte
     const crankRpm = STARTER_CRANK_TARGET_RPM + pulseWave * 30;
     nextRpm = workingRpm + (crankRpm - workingRpm) * clamp(dt * 12, 0, 1);
   } else {
-    // OFF or STALLED: on an incline without Brake [S], gravity rolls the bike backward!
     driveForceN = 0;
     const integrated = integrateRoadSpeed(0);
     netAccelMps2 = integrated.accel;

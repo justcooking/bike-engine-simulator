@@ -1647,10 +1647,16 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     povCockpitGroup.add(tripleClamp);
 
     const forkCapGeo = new THREE.CylinderGeometry(0.029, 0.029, 0.03, 16);
-    const leftForkCap = new THREE.Mesh(forkCapGeo, tankPaintPbrMat);
+    const leftForkCap = new THREE.Mesh<THREE.CylinderGeometry, THREE.Material>(
+      forkCapGeo,
+      tankPaintPbrMat,
+    );
     leftForkCap.position.set(-0.125, 0.024, 0);
     addInkOutline(leftForkCap, inkOutlineMat, 1.1);
-    const rightForkCap = new THREE.Mesh(forkCapGeo, tankPaintPbrMat);
+    const rightForkCap = new THREE.Mesh<THREE.CylinderGeometry, THREE.Material>(
+      forkCapGeo,
+      tankPaintPbrMat,
+    );
     rightForkCap.position.set(0.125, 0.024, 0);
     addInkOutline(rightForkCap, inkOutlineMat, 1.1);
     povCockpitGroup.add(leftForkCap, rightForkCap);

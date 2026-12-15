@@ -4,25 +4,24 @@ export interface PbrTextureSet {
   albedoMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
-  dispose: () => void;
 }
 
 export interface ProceduralTextureLibrary {
   asphalt: PbrTextureSet;
-  carbon: PbrTextureSet;
   brushedMetal: PbrTextureSet;
+  carbon: PbrTextureSet;
   dispose: () => void;
 }
 
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Failed to acquire 2D context for procedural PBR texture');
+  }
+  return [canvas, ctx];
 }
 
 function configureTexture(
@@ -42,251 +41,210 @@ function configureTexture(
   return tex;
 }
 
-function createAsphaltTextures(anisotropy: number): PbrTextureSet {
-  const size = 512;
-  const rng = mulberry32(42069);
+/**
+ * Deep Charcoal Bitumen Asphalt (#1E2024 base) with high-frequency stone-chip aggregate noise,
+ * darker twin tire-wear tracks in each lane, crisp painted white dashed lane dividers,
+ * and solid yellow/white shoulder edge lines.
+ */
+function generateAsphaltPbr(anisotropy: number): PbrTextureSet {
+  const w = 512;
+  const h = 1024;
+  const [albedoC, aCtx] = makeCanvas(w, h);
+  const [roughC, rCtx] = makeCanvas(w, h);
+  const [bumpC, bCtx] = makeCanvas(w, h);
 
-  const albedoCanvas = document.createElement('canvas');
-  albedoCanvas.width = size;
-  albedoCanvas.height = size;
-  const aCtx = albedoCanvas.getContext('2d');
+  // Deep charcoal bitumen base (#1E2024)
+  aCtx.fillStyle = '#1e2024';
+  aCtx.fillRect(0, 0, w, h);
 
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = size;
-  roughCanvas.height = size;
-  const rCtx = roughCanvas.getContext('2d');
+  rCtx.fillStyle = '#d4d4d4';
+  rCtx.fillRect(0, 0, w, h);
 
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = size;
-  bumpCanvas.height = size;
-  const bCtx = bumpCanvas.getContext('2d');
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, w, h);
 
-  if (aCtx && rCtx && bCtx) {
-    const aImg = aCtx.createImageData(size, size);
-    const rImg = rCtx.createImageData(size, size);
-    const bImg = bCtx.createImageData(size, size);
+  // Subtle darker twin tire-wear polish tracks in each lane
+  const laneCenters = [w * 0.25, w * 0.5, w * 0.75];
+  for (const lc of laneCenters) {
+    for (const wheelOff of [-22, 22]) {
+      const tx = lc + wheelOff;
+      const trackGrad = aCtx.createLinearGradient(tx - 16, 0, tx + 16, 0);
+      trackGrad.addColorStop(0, 'rgba(14, 16, 20, 0)');
+      trackGrad.addColorStop(0.5, 'rgba(12, 14, 18, 0.34)');
+      trackGrad.addColorStop(1, 'rgba(14, 16, 20, 0)');
+      aCtx.fillStyle = trackGrad;
+      aCtx.fillRect(tx - 16, 0, 32, h);
 
-    for (let y = 0; y < size; y++) {
-      const v = y / size;
-      for (let x = 0; x < size; x++) {
-        const u = x / size;
-        const idx = (y * size + x) * 4;
-
-        // Multi-octave aggregate grain + subtle macadam mottling
-        const fine = rng();
-        const macro =
-          0.5 +
-          0.25 * Math.sin(u * Math.PI * 6 + v * Math.PI * 4) +
-          0.25 * Math.cos(u * Math.PI * 14 - v * Math.PI * 10);
-
-        // Tire-wear darker tracks along left/right wheel tracks & center racing groove
-        const trackDist = Math.min(Math.abs(u - 0.34), Math.abs(u - 0.66), Math.abs(u - 0.5) * 1.15);
-        const wearDarken = Math.exp(-Math.pow(trackDist / 0.11, 2)) * 11;
-
-        // Subtle wet-monsoon puddle patches (smoother low roughness, slightly darker albedo)
-        const puddleNoise =
-          Math.sin(u * Math.PI * 4 + 0.7) * Math.cos(v * Math.PI * 4 + 1.2) +
-          0.5 * Math.sin(u * Math.PI * 8 - v * Math.PI * 6);
-        const isWetPatch = puddleNoise > 0.72 && u > 0.12 && u < 0.88;
-        const wetFactor = isWetPatch ? Math.min(1, (puddleNoise - 0.72) * 2.2) : 0;
-
-        const baseVal = 30 + fine * 20 + macro * 10 - wearDarken - wetFactor * 10;
-        const clamped = Math.max(12, Math.min(82, baseVal));
-
-        aImg.data[idx] = clamped * 0.96;
-        aImg.data[idx + 1] = clamped * 0.99;
-        aImg.data[idx + 2] = clamped * 1.07;
-        aImg.data[idx + 3] = 255;
-
-        // Roughness: matte dry aggregate (~215) vs glossy wet monsoon puddle (~45)
-        const roughVal = Math.max(32, Math.min(248, 196 + fine * 42 - wetFactor * 150));
-        rImg.data[idx] = roughVal;
-        rImg.data[idx + 1] = roughVal;
-        rImg.data[idx + 2] = roughVal;
-        rImg.data[idx + 3] = 255;
-
-        // Bump height: fine stone chips flattened inside puddles
-        const bumpVal = Math.max(0, Math.min(255, 110 + fine * 115 * (1 - wetFactor * 0.8)));
-        bImg.data[idx] = bumpVal;
-        bImg.data[idx + 1] = bumpVal;
-        bImg.data[idx + 2] = bumpVal;
-        bImg.data[idx + 3] = 255;
-      }
+      // Slightly smoother specular sheen along worn tire tracks
+      const roughGrad = rCtx.createLinearGradient(tx - 16, 0, tx + 16, 0);
+      roughGrad.addColorStop(0, 'rgba(165, 165, 165, 0)');
+      roughGrad.addColorStop(0.5, 'rgba(155, 155, 155, 0.42)');
+      roughGrad.addColorStop(1, 'rgba(165, 165, 165, 0)');
+      rCtx.fillStyle = roughGrad;
+      rCtx.fillRect(tx - 16, 0, 32, h);
     }
-
-    aCtx.putImageData(aImg, 0, 0);
-    rCtx.putImageData(rImg, 0, 0);
-    bCtx.putImageData(bImg, 0, 0);
-
-    // Retro-reflective shoulder edge lines (amber/white)
-    aCtx.fillStyle = 'rgba(245, 158, 11, 0.88)';
-    aCtx.fillRect(Math.round(size * 0.045), 0, Math.round(size * 0.022), size);
-    aCtx.fillRect(Math.round(size * 0.933), 0, Math.round(size * 0.022), size);
-
-    // Crisp dashed white centerline
-    aCtx.fillStyle = 'rgba(241, 245, 249, 0.92)';
-    const dashW = Math.round(size * 0.022);
-    const dashX = Math.round(size * 0.5 - dashW * 0.5);
-    aCtx.fillRect(dashX, Math.round(size * 0.08), dashW, Math.round(size * 0.36));
-    aCtx.fillRect(dashX, Math.round(size * 0.58), dashW, Math.round(size * 0.34));
-
-    // Slightly smoother specular sheen on painted lane markings
-    rCtx.fillStyle = 'rgb(115, 115, 115)';
-    rCtx.fillRect(Math.round(size * 0.045), 0, Math.round(size * 0.022), size);
-    rCtx.fillRect(Math.round(size * 0.933), 0, Math.round(size * 0.022), size);
-    rCtx.fillRect(dashX, Math.round(size * 0.08), dashW, Math.round(size * 0.36));
-    rCtx.fillRect(dashX, Math.round(size * 0.58), dashW, Math.round(size * 0.34));
   }
 
-  const albedoMap = configureTexture(albedoCanvas, anisotropy, true, 1, 24);
-  const roughnessMap = configureTexture(roughCanvas, anisotropy, false, 1, 24);
-  const bumpMap = configureTexture(bumpCanvas, anisotropy, false, 1, 24);
+  // High-frequency crushed granite & mineral stone-chip aggregate noise
+  let seed = 0x9e3779b9;
+  const rand = (): number => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+
+  for (let i = 0; i < 42000; i++) {
+    const x = Math.floor(rand() * w);
+    const y = Math.floor(rand() * h);
+    const sz = rand() > 0.84 ? 2 : 1;
+    const tone = rand();
+
+    if (tone > 0.76) {
+      // Light quartz/granite micro-chip glint
+      const v = 50 + Math.floor(rand() * 28);
+      aCtx.fillStyle = `rgb(${v}, ${v + 2}, ${v + 5})`;
+      rCtx.fillStyle = '#a8a8a8';
+      bCtx.fillStyle = '#b4b4b4';
+    } else if (tone < 0.38) {
+      // Dark bitumen pore
+      const v = 18 + Math.floor(rand() * 12);
+      aCtx.fillStyle = `rgb(${v}, ${v + 1}, ${v + 3})`;
+      rCtx.fillStyle = '#ececec';
+      bCtx.fillStyle = '#4e4e4e';
+    } else {
+      // Mid charcoal aggregate grain
+      const v = 30 + Math.floor(rand() * 14);
+      aCtx.fillStyle = `rgb(${v}, ${v + 1}, ${v + 3})`;
+      rCtx.fillStyle = '#d0d0d0';
+      bCtx.fillStyle = '#868686';
+    }
+
+    aCtx.fillRect(x, y, sz, sz);
+    rCtx.fillRect(x, y, sz, sz);
+    bCtx.fillRect(x, y, sz, sz);
+  }
+
+  // Solid warm amber/yellow outer shoulder edge lines
+  aCtx.fillStyle = '#eab308';
+  aCtx.fillRect(14, 0, 8, h);
+  aCtx.fillRect(w - 22, 0, 8, h);
+
+  // Crisp inner white shoulder hairline
+  aCtx.fillStyle = 'rgba(241, 245, 249, 0.86)';
+  aCtx.fillRect(28, 0, 4, h);
+  aCtx.fillRect(w - 32, 0, 4, h);
+
+  // Crisp painted white dashed lane dividers (separating oncoming & fast/slow lanes)
+  aCtx.fillStyle = '#f8fafc';
+  const laneDividers = [w * 0.365, w * 0.655];
+  for (const divX of laneDividers) {
+    for (let y = 32; y < h; y += 170) {
+      aCtx.fillRect(divX - 4, y, 8, 86);
+      rCtx.fillStyle = '#888888';
+      rCtx.fillRect(divX - 4, y, 8, 86);
+      bCtx.fillStyle = '#a0a0a0';
+      bCtx.fillRect(divX - 4, y, 8, 86);
+    }
+  }
 
   return {
-    albedoMap,
-    roughnessMap,
-    bumpMap,
-    dispose: () => {
-      albedoMap.dispose();
-      roughnessMap.dispose();
-      bumpMap.dispose();
-    },
+    albedoMap: configureTexture(albedoC, anisotropy, true, 1, 16),
+    roughnessMap: configureTexture(roughC, anisotropy, false, 1, 16),
+    bumpMap: configureTexture(bumpC, anisotropy, false, 1, 16),
   };
 }
 
-function createCarbonTwillTextures(anisotropy: number): PbrTextureSet {
+function generateBrushedMetalPbr(anisotropy: number): PbrTextureSet {
   const size = 256;
-  const albedoCanvas = document.createElement('canvas');
-  albedoCanvas.width = size;
-  albedoCanvas.height = size;
-  const aCtx = albedoCanvas.getContext('2d');
+  const [albedoC, aCtx] = makeCanvas(size, size);
+  const [roughC, rCtx] = makeCanvas(size, size);
+  const [bumpC, bCtx] = makeCanvas(size, size);
 
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = size;
-  roughCanvas.height = size;
-  const rCtx = roughCanvas.getContext('2d');
+  aCtx.fillStyle = '#cbd5e1';
+  aCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#404040';
+  rCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
 
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = size;
-  bumpCanvas.height = size;
-  const bCtx = bumpCanvas.getContext('2d');
+  for (let y = 0; y < size; y++) {
+    const streak = Math.sin(y * 1.9) * 14 + Math.cos(y * 5.3) * 8;
+    const base = Math.max(155, Math.min(235, Math.round(196 + streak)));
+    aCtx.fillStyle = `rgb(${base}, ${base + 3}, ${base + 7})`;
+    aCtx.fillRect(0, y, size, 1);
 
-  if (aCtx && rCtx && bCtx) {
-    const cell = 16;
-    for (let y = 0; y < size; y += cell) {
-      for (let x = 0; x < size; x += cell) {
-        const phase = ((x / cell + y / cell) % 4 + 4) % 4;
-        const isWarp = phase < 2;
+    const rVal = Math.max(26, Math.min(96, Math.round(52 - streak * 0.7)));
+    rCtx.fillStyle = `rgb(${rVal}, ${rVal}, ${rVal})`;
+    rCtx.fillRect(0, y, size, 1);
 
-        // 2x2 diagonal carbon twill gradient
-        const aGrad = isWarp
-          ? aCtx.createLinearGradient(x, y, x + cell, y)
-          : aCtx.createLinearGradient(x, y, x, y + cell);
-        aGrad.addColorStop(0, '#12151c');
-        aGrad.addColorStop(0.5, isWarp ? '#2d3442' : '#222833');
-        aGrad.addColorStop(1, '#0e1117');
-        aCtx.fillStyle = aGrad;
-        aCtx.fillRect(x, y, cell, cell);
-
-        rCtx.fillStyle = isWarp ? 'rgb(75,75,75)' : 'rgb(125,125,125)';
-        rCtx.fillRect(x, y, cell, cell);
-
-        bCtx.fillStyle = isWarp ? 'rgb(210,210,210)' : 'rgb(110,110,110)';
-        bCtx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
-      }
-    }
+    const bVal = Math.max(96, Math.min(160, Math.round(128 + streak)));
+    bCtx.fillStyle = `rgb(${bVal}, ${bVal}, ${bVal})`;
+    bCtx.fillRect(0, y, size, 1);
   }
 
-  const albedoMap = configureTexture(albedoCanvas, anisotropy, true, 4, 4);
-  const roughnessMap = configureTexture(roughCanvas, anisotropy, false, 4, 4);
-  const bumpMap = configureTexture(bumpCanvas, anisotropy, false, 4, 4);
-
   return {
-    albedoMap,
-    roughnessMap,
-    bumpMap,
-    dispose: () => {
-      albedoMap.dispose();
-      roughnessMap.dispose();
-      bumpMap.dispose();
-    },
+    albedoMap: configureTexture(albedoC, anisotropy, true, 2, 2),
+    roughnessMap: configureTexture(roughC, anisotropy, false, 2, 2),
+    bumpMap: configureTexture(bumpC, anisotropy, false, 2, 2),
   };
 }
 
-function createBrushedMetalTextures(anisotropy: number): PbrTextureSet {
-  const size = 256;
-  const rng = mulberry32(9001);
+function generateCarbonWeavePbr(anisotropy: number): PbrTextureSet {
+  const size = 128;
+  const [albedoC, aCtx] = makeCanvas(size, size);
+  const [roughC, rCtx] = makeCanvas(size, size);
+  const [bumpC, bCtx] = makeCanvas(size, size);
 
-  const albedoCanvas = document.createElement('canvas');
-  albedoCanvas.width = size;
-  albedoCanvas.height = size;
-  const aCtx = albedoCanvas.getContext('2d');
+  aCtx.fillStyle = '#141820';
+  aCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#686868';
+  rCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#707070';
+  bCtx.fillRect(0, 0, size, size);
 
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = size;
-  roughCanvas.height = size;
-  const rCtx = roughCanvas.getContext('2d');
+  const cell = 8;
+  for (let y = 0; y < size; y += cell) {
+    for (let x = 0; x < size; x += cell) {
+      const diag = ((x + y) / cell) % 2 === 0;
+      aCtx.fillStyle = diag ? '#262d3a' : '#181d26';
+      aCtx.fillRect(x, y, cell - 1, cell - 1);
 
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = size;
-  bumpCanvas.height = size;
-  const bCtx = bumpCanvas.getContext('2d');
+      rCtx.fillStyle = diag ? '#3c3c3c' : '#828282';
+      rCtx.fillRect(x, y, cell - 1, cell - 1);
 
-  if (aCtx && rCtx && bCtx) {
-    aCtx.fillStyle = '#9aa4b2';
-    aCtx.fillRect(0, 0, size, size);
-    rCtx.fillStyle = 'rgb(88, 88, 88)';
-    rCtx.fillRect(0, 0, size, size);
-    bCtx.fillStyle = 'rgb(128, 128, 128)';
-    bCtx.fillRect(0, 0, size, size);
-
-    for (let y = 0; y < size; y++) {
-      const shade = 140 + Math.floor(rng() * 44);
-      aCtx.fillStyle = `rgba(${shade}, ${shade + 4}, ${shade + 10}, 0.42)`;
-      aCtx.fillRect(0, y, size, 1);
-
-      const rShade = 62 + Math.floor(rng() * 56);
-      rCtx.fillStyle = `rgb(${rShade}, ${rShade}, ${rShade})`;
-      rCtx.fillRect(0, y, size, 1);
-
-      const bShade = 95 + Math.floor(rng() * 75);
-      bCtx.fillStyle = `rgb(${bShade}, ${bShade}, ${bShade})`;
-      bCtx.fillRect(0, y, size, 1);
+      bCtx.fillStyle = diag ? '#a6a6a6' : '#585858';
+      bCtx.fillRect(x, y, cell - 1, cell - 1);
     }
   }
 
-  const albedoMap = configureTexture(albedoCanvas, anisotropy, true, 2, 2);
-  const roughnessMap = configureTexture(roughCanvas, anisotropy, false, 2, 2);
-  const bumpMap = configureTexture(bumpCanvas, anisotropy, false, 2, 2);
-
   return {
-    albedoMap,
-    roughnessMap,
-    bumpMap,
-    dispose: () => {
-      albedoMap.dispose();
-      roughnessMap.dispose();
-      bumpMap.dispose();
-    },
+    albedoMap: configureTexture(albedoC, anisotropy, true, 6, 6),
+    roughnessMap: configureTexture(roughC, anisotropy, false, 6, 6),
+    bumpMap: configureTexture(bumpC, anisotropy, false, 6, 6),
   };
 }
 
 export function createProceduralTextureLibrary(
   renderer: THREE.WebGLRenderer,
 ): ProceduralTextureLibrary {
-  const anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
-  const asphalt = createAsphaltTextures(anisotropy);
-  const carbon = createCarbonTwillTextures(anisotropy);
-  const brushedMetal = createBrushedMetalTextures(anisotropy);
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const asphalt = generateAsphaltPbr(maxAniso);
+  const brushedMetal = generateBrushedMetalPbr(maxAniso);
+  const carbon = generateCarbonWeavePbr(maxAniso);
 
   return {
     asphalt,
-    carbon,
     brushedMetal,
+    carbon,
     dispose: () => {
-      asphalt.dispose();
-      carbon.dispose();
-      brushedMetal.dispose();
+      asphalt.albedoMap.dispose();
+      asphalt.roughnessMap.dispose();
+      asphalt.bumpMap.dispose();
+      brushedMetal.albedoMap.dispose();
+      brushedMetal.roughnessMap.dispose();
+      brushedMetal.bumpMap.dispose();
+      carbon.albedoMap.dispose();
+      carbon.roughnessMap.dispose();
+      carbon.bumpMap.dispose();
     },
   };
 }

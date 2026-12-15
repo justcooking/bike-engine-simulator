@@ -1,4 +1,4 @@
-const CACHE_NAME = 'stroke-firing-v2';
+const CACHE_NAME = 'stroke-firing-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

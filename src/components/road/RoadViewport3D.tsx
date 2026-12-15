@@ -2219,8 +2219,15 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       roadAudio.triggerMotorcycleHorn();
     };
 
-    // 13. Native Three.js HDR Bloom + ACES OutputPass Pipeline (100% compatible with three r183)
-    const composer = new EffectComposer(renderer);
+    // 13. Native Three.js HDR Bloom + ACES OutputPass Pipeline with explicit RGBA HalfFloat RenderTarget
+    const rtWidth = Math.max(1, Math.floor(width * maxDpr));
+    const rtHeight = Math.max(1, Math.floor(height * maxDpr));
+    const composerRenderTarget = new THREE.WebGLRenderTarget(rtWidth, rtHeight, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      depthBuffer: true,
+    });
+    const composer = new EffectComposer(renderer, composerRenderTarget);
     composer.setPixelRatio(maxDpr);
     composer.setSize(width, height);
 
@@ -2236,6 +2243,10 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     composer.addPass(renderPass);
     composer.addPass(bloomPass);
     composer.addPass(outputPass);
+
+    let useBloomComposer = true;
+    let verifiedUltraFrame = false;
+    const pixelProbe = new Uint8Array(4);
 
     const domEl = renderer.domElement;
     const onPointerDown = (e: PointerEvent) => {
@@ -2275,6 +2286,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const resizeRenderer = () => {
       const w = container.clientWidth || window.innerWidth || 920;
       const h = container.clientHeight || window.innerHeight || 430;
+      if (w <= 0 || h <= 0) return;
       const dpr =
         configRef.current.graphicsQuality === 'ultra'
           ? Math.min(window.devicePixelRatio || 1, 2)
@@ -2385,10 +2397,15 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
         const w = container.clientWidth || window.innerWidth || 920;
         const h = container.clientHeight || window.innerHeight || 430;
-        renderer.setSize(w, h);
-        composer.setPixelRatio(targetDpr);
-        composer.setSize(w, h);
-        bloomPass.resolution.set(w, h);
+        if (w > 0 && h > 0) {
+          renderer.setSize(w, h);
+          composer.setPixelRatio(targetDpr);
+          composer.setSize(w, h);
+          bloomPass.resolution.set(w, h);
+        }
+        if (curQuality === 'ultra') {
+          verifiedUltraFrame = false;
+        }
       }
 
       if (lastRouteForSign !== rId) {
@@ -3460,9 +3477,22 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         warningBannerRef.current.style.display = msg ? 'block' : 'none';
       }
 
-      if (curQuality === 'ultra') {
+      if (curQuality === 'ultra' && useBloomComposer) {
         composer.render(dt);
+        if (!verifiedUltraFrame) {
+          verifiedUltraFrame = true;
+          const gl = renderer.getContext();
+          const cx = Math.floor(gl.drawingBufferWidth * 0.5);
+          const cy = Math.floor(gl.drawingBufferHeight * 0.5);
+          gl.readPixels(cx, cy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixelProbe);
+          if (pixelProbe[0] === 0 && pixelProbe[1] === 0 && pixelProbe[2] === 0) {
+            useBloomComposer = false;
+            renderer.setRenderTarget(null);
+            renderer.render(scene, camera);
+          }
+        }
       } else {
+        renderer.setRenderTarget(null);
         renderer.render(scene, camera);
       }
 
@@ -3496,6 +3526,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       bloomPass.dispose();
       outputPass.dispose();
       composer.dispose();
+      composerRenderTarget.dispose();
       track.dispose();
       consoleRenderer.dispose();
       placeholderToonGrad.dispose();

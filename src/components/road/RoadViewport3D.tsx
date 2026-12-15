@@ -1,15 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import {
-  BloomEffect,
-  ChromaticAberrationEffect,
-  EffectComposer,
-  EffectPass,
-  RenderPass,
-  ToneMappingEffect,
-  ToneMappingMode,
-  VignetteEffect,
-} from 'postprocessing';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { EnginePreset } from '../../data/engines';
 import type { ExhaustProfile } from '../../data/exhausts';
 import { getRouteSampleAtDistance } from '../../data/routes';
@@ -1474,11 +1468,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     renderer.shadowMap.enabled = configRef.current.graphicsQuality === 'ultra';
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    // In Ultra mode, ToneMappingEffect runs inside EffectComposer so renderer stays NoToneMapping
-    renderer.toneMapping =
-      configRef.current.graphicsQuality === 'ultra'
-        ? THREE.NoToneMapping
-        : THREE.ACESFilmicToneMapping;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
     renderer.domElement.className = 'road-sim-canvas';
     container.innerHTML = '';
@@ -2229,52 +2219,23 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       roadAudio.triggerMotorcycleHorn();
     };
 
-    // 13. HDR Post-Processing Composer (multisampling: 0 prevents ANGLE HalfFloat FBO black screens)
-    let composer: EffectComposer | null = null;
-    let composerValid = false;
-    const chromaOffset = new THREE.Vector2(0, 0);
+    // 13. Native Three.js HDR Bloom + ACES OutputPass Pipeline (100% compatible with three r183)
+    const composer = new EffectComposer(renderer);
+    composer.setPixelRatio(maxDpr);
+    composer.setSize(width, height);
 
-    try {
-      const comp = new EffectComposer(renderer, {
-        frameBufferType: THREE.HalfFloatType,
-        multisampling: 0,
-      });
-      const renderPass = new RenderPass(scene, camera);
-      const bloomEffect = new BloomEffect({
-        intensity: 0.68,
-        luminanceThreshold: 0.74,
-        luminanceSmoothing: 0.25,
-        mipmapBlur: true,
-      });
-      const vignetteEffect = new VignetteEffect({
-        eskil: false,
-        offset: 0.2,
-        darkness: 0.4,
-      });
-      const chromaEffect = new ChromaticAberrationEffect({
-        offset: chromaOffset,
-        radialModulation: true,
-        modulationOffset: 0.35,
-      });
-      const toneMappingEffect = new ToneMappingEffect({
-        mode: ToneMappingMode.ACES_FILMIC,
-      });
-      const effectPass = new EffectPass(
-        camera,
-        bloomEffect,
-        vignetteEffect,
-        chromaEffect,
-        toneMappingEffect,
-      );
-      comp.addPass(renderPass);
-      comp.addPass(effectPass);
-      comp.setSize(width, height);
-      composer = comp;
-      composerValid = true;
-    } catch {
-      composer = null;
-      composerValid = false;
-    }
+    const renderPass = new RenderPass(scene, camera);
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.42, // strength
+      0.55, // radius
+      0.86, // threshold (only emissive headlights, tail lamps, shift LEDs & flame pops bloom)
+    );
+    const outputPass = new OutputPass();
+
+    composer.addPass(renderPass);
+    composer.addPass(bloomPass);
+    composer.addPass(outputPass);
 
     const domEl = renderer.domElement;
     const onPointerDown = (e: PointerEvent) => {
@@ -2314,12 +2275,17 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const resizeRenderer = () => {
       const w = container.clientWidth || window.innerWidth || 920;
       const h = container.clientHeight || window.innerHeight || 430;
+      const dpr =
+        configRef.current.graphicsQuality === 'ultra'
+          ? Math.min(window.devicePixelRatio || 1, 2)
+          : 1;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      renderer.setPixelRatio(dpr);
       renderer.setSize(w, h);
-      if (composer && composerValid) {
-        composer.setSize(w, h);
-      }
+      composer.setPixelRatio(dpr);
+      composer.setSize(w, h);
+      bloomPass.resolution.set(w, h);
       if (speedFxCanvasRef.current) {
         speedFxCanvasRef.current.width = w;
         speedFxCanvasRef.current.height = h;
@@ -2414,19 +2380,15 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         renderer.setPixelRatio(targetDpr);
         renderer.shadowMap.enabled = curQuality === 'ultra';
         sunLight.castShadow = curQuality === 'ultra';
-
-        const useComposerNow = curQuality === 'ultra' && composer !== null && composerValid;
-        renderer.toneMapping = useComposerNow
-          ? THREE.NoToneMapping
-          : THREE.ACESFilmicToneMapping;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
         renderer.toneMappingExposure = 1.12;
 
         const w = container.clientWidth || window.innerWidth || 920;
         const h = container.clientHeight || window.innerHeight || 430;
         renderer.setSize(w, h);
-        if (useComposerNow && composer) {
-          composer.setSize(w, h);
-        }
+        composer.setPixelRatio(targetDpr);
+        composer.setSize(w, h);
+        bloomPass.resolution.set(w, h);
       }
 
       if (lastRouteForSign !== rId) {
@@ -3233,9 +3195,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.updateProjectionMatrix();
       }
 
-      const chromaAmt = speedNorm > 0.35 && cam !== 'orbit' ? (speedNorm - 0.35) * 0.0028 : 0;
-      chromaOffset.set(chromaAmt, chromaAmt * 0.45);
-
       if (cam === 'pov') {
         exteriorHost.visible = false;
         povCockpitGroup.visible = true;
@@ -3501,16 +3460,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         warningBannerRef.current.style.display = msg ? 'block' : 'none';
       }
 
-      // Render via EffectComposer in Ultra mode with safe fallback to direct WebGL render
-      if (curQuality === 'ultra' && composer && composerValid) {
-        try {
-          composer.render();
-        } catch {
-          composerValid = false;
-          renderer.toneMapping = THREE.ACESFilmicToneMapping;
-          renderer.toneMappingExposure = 1.12;
-          renderer.render(scene, camera);
-        }
+      if (curQuality === 'ultra') {
+        composer.render(dt);
       } else {
         renderer.render(scene, camera);
       }
@@ -3542,7 +3493,9 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       activeBikeExtraMats.forEach((m) => m.dispose());
       currentEnvRt?.dispose();
       pmremGenerator.dispose();
-      composer?.dispose();
+      bloomPass.dispose();
+      outputPass.dispose();
+      composer.dispose();
       track.dispose();
       consoleRenderer.dispose();
       placeholderToonGrad.dispose();

@@ -80,7 +80,6 @@ interface RidePersonalBests {
 const PERSONAL_BESTS_STORAGE_KEY = 'bikeSimPersonalBests_v1';
 const RAIN_COUNT = 320;
 const SMOKE_COUNT = 32;
-const APEX_CURB_BLOCKS = 120;
 const TIRE_SCRUB_COUNT = 56;
 const STREETLAMP_COUNT = 12;
 const STREETLAMP_INTERVAL_M = 45;
@@ -342,26 +341,37 @@ function createHighwaySignTexture(routeId: RoadRouteId): THREE.CanvasTexture {
   canvas.height = 128;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = routeId === 'western-ghats' ? '#065f46' : '#0f3d7a';
+    ctx.fillStyle =
+      routeId === 'western-ghats'
+        ? '#065f46'
+        : routeId === 'munnar-gap'
+          ? '#0f5132'
+          : routeId === 'athirappilly-forest'
+            ? '#14532d'
+            : '#0f3d7a';
     ctx.fillRect(0, 0, 512, 128);
     ctx.strokeStyle = '#f8fafc';
     ctx.lineWidth = 6;
     ctx.strokeRect(6, 6, 500, 116);
 
     ctx.fillStyle = '#f8fafc';
-    ctx.font = '800 32px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.font = '800 28px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const headline =
       routeId === 'western-ghats'
         ? 'WAYANAD CHURAM  ▲  NH-766'
-        : routeId === 'dyno-strip'
-          ? 'SPEED TEST STRIP  ▲  DYNO'
-          : 'KOZHIKODE  ·  NH-66 COASTAL';
+        : routeId === 'munnar-gap'
+          ? 'MUNNAR GAP ROAD  ▲  NH-85'
+          : routeId === 'athirappilly-forest'
+            ? 'ATHIRAPPILLY – VALPARAI  SH-21'
+            : routeId === 'dyno-strip'
+              ? 'SPEED TEST STRIP  ▲  DYNO'
+              : 'KOZHIKODE 42 KM / KANNUR 48 KM';
     ctx.fillText(headline, 256, 48);
 
     ctx.fillStyle = '#fde047';
-    ctx.font = '700 20px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.font = '700 19px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.fillText('▼  FAST LANE        OUTER LANE  ▼', 256, 94);
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -687,11 +697,6 @@ interface TrafficMeshSlot {
   dispose: () => void;
 }
 
-/**
- * Multi-Part Realistic Kerala Highway Vehicle Builder (No cartoon black outline boxes!)
- * Features sloped windshields, multi-pane passenger windows, wheel arches, spinning tires,
- * KSRTC Aanavandi / Malabar Express destination boards, National Permit hazard stripes, & PBR glass.
- */
 function buildTrafficVehicleMesh(
   archetype: TrafficArchetype,
   livery: TrafficLiveryVariant,
@@ -850,21 +855,15 @@ function buildTrafficVehicleMesh(
     lightY = 0.64;
     const bodyMat = makePaintMat(livery === 0 ? 0xe2e8f0 : 0x0284c7);
 
-    // Lower chassis & sculpted hood
     addPart(1.72, 0.44, 3.82, 0, 0.48, 0, bodyMat);
     addPart(1.66, 0.14, 1.05, 0, 0.72, -1.26, bodyMat, 0.14);
-    // Front & rear bumpers
     addPart(1.74, 0.22, 0.22, 0, 0.36, -1.86, bumperMat);
     addPart(1.74, 0.22, 0.22, 0, 0.36, 1.86, bumperReflectMat);
-    // Narrower upper greenhouse cabin + roof panel
     addPart(1.44, 0.46, 1.82, 0, 0.92, 0.22, bodyMat);
     addPart(1.42, 0.06, 1.76, 0, 1.16, 0.24, bodyMat);
-    // Sloped A-pillar front windshield + angled rear hatch glass
     addPart(1.38, 0.46, 0.06, 0, 0.93, -0.78, glassMat, -0.58);
     addPart(1.36, 0.44, 0.06, 0, 0.94, 1.22, glassMat, 0.48);
-    // Recessed side windows
     addPart(1.46, 0.34, 1.56, 0, 0.94, 0.22, glassMat);
-    // Side wing mirrors
     addPart(0.16, 0.1, 0.12, -0.88, 0.78, -0.68, bodyMat);
     addPart(0.16, 0.1, 0.12, 0.88, 0.78, -0.68, bodyMat);
   } else if (archetype === 'suv') {
@@ -873,25 +872,20 @@ function buildTrafficVehicleMesh(
     lightY = 0.82;
     const bodyMat = makePaintMat(livery === 0 ? 0x27303f : 0xb45309);
 
-    // Muscular SUV lower body, hood & skid plates
     addPart(1.92, 0.56, 4.52, 0, 0.58, 0, bodyMat);
     addPart(1.86, 0.16, 1.28, 0, 0.88, -1.52, bodyMat, 0.08);
     addPart(1.94, 0.24, 0.24, 0, 0.4, -2.2, bumperMat);
     addPart(1.94, 0.24, 0.24, 0, 0.4, 2.2, bumperReflectMat);
     addPart(1.1, 0.12, 0.1, 0, 0.34, -2.28, chromeMat);
-    // Distinct narrower upper SUV cabin + roof rails
     addPart(1.68, 0.56, 2.55, 0, 1.14, 0.32, bodyMat);
     addPart(0.05, 0.06, 2.2, -0.72, 1.45, 0.35, chromeMat);
     addPart(0.05, 0.06, 2.2, 0.72, 1.45, 0.35, chromeMat);
-    // Sloped A-pillar windshield, angled rear glass & side greenhouse
     addPart(1.62, 0.54, 0.06, 0, 1.13, -1.04, glassMat, -0.46);
     addPart(1.6, 0.48, 0.06, 0, 1.15, 1.66, glassMat, 0.34);
     addPart(1.7, 0.42, 2.28, 0, 1.15, 0.32, glassMat);
-    // Side wing mirrors
     addPart(0.18, 0.12, 0.14, -1.0, 0.96, -0.92, bodyMat);
     addPart(0.18, 0.12, 0.14, 1.0, 0.96, -0.92, bodyMat);
   } else if (archetype === 'bus') {
-    // KSRTC "Aanavandi" (Venad Red & Warm Ivory) / Malabar Express Coach (Turquoise & Gold)
     widthM = 2.45;
     lengthM = 10.2;
     lightY = 0.86;
@@ -899,13 +893,13 @@ function buildTrafficVehicleMesh(
     const upperMat = makePaintMat(livery === 0 ? 0xfef3c7 : 0xf8fafc);
     const accentBandMat = makePaintMat(livery === 0 ? 0xf59e0b : 0xd97706);
 
-    // Lower skirt & upper passenger cabin
     addPart(2.42, 1.08, 10.1, 0, 0.88, 0, lowerMat);
     addPart(2.44, 0.14, 10.12, 0, 1.46, 0, accentBandMat);
     addPart(2.38, 1.32, 10.02, 0, 2.18, 0, upperMat);
 
-    // Rounded roof crown
-    const roofCrownGeo = trackG(new THREE.CylinderGeometry(1.18, 1.18, 9.96, 16, 1, false, 0, Math.PI));
+    const roofCrownGeo = trackG(
+      new THREE.CylinderGeometry(1.18, 1.18, 9.96, 16, 1, false, 0, Math.PI),
+    );
     roofCrownGeo.rotateZ(Math.PI / 2);
     roofCrownGeo.rotateY(Math.PI / 2);
     roofCrownGeo.scale(1.0, 0.22, 1.0);
@@ -913,17 +907,14 @@ function buildTrafficVehicleMesh(
     roofCrown.position.set(0, 2.84, 0);
     root.add(roofCrown);
 
-    // Recessed dark-tinted wrap-around front windshield & rear glass
     addPart(2.24, 1.05, 0.08, 0, 2.12, -5.02, glassMat, -0.08);
     addPart(2.14, 0.88, 0.08, 0, 2.2, 5.02, glassMat, 0.06);
 
-    // 6 rhythmic side passenger window panes separated by body pillars
     for (let p = 0; p < 6; p++) {
       const wz = -3.45 + p * 1.38;
       addPart(2.41, 0.78, 1.08, 0, 2.18, wz, warmCabinGlassMat);
     }
 
-    // Glowing LED Malayalam/English Destination Header Board (front & rear)
     const destTex = trackT(createBusDestinationTexture(livery));
     const destMat = trackM(
       new THREE.MeshStandardMaterial({
@@ -941,7 +932,6 @@ function buildTrafficVehicleMesh(
     destRear.position.set(0, 2.76, 5.04);
     root.add(destFront, destRear);
 
-    // Silver front grille slats, heavy bumpers & bus coach mirrors
     for (let g = 0; g < 4; g++) {
       addPart(1.36, 0.04, 0.06, 0, 0.56 + g * 0.11, -5.08, chromeMat);
     }
@@ -950,7 +940,6 @@ function buildTrafficVehicleMesh(
     addPart(0.14, 0.34, 0.18, -1.32, 2.15, -4.85, bumperMat);
     addPart(0.14, 0.34, 0.18, 1.32, 2.15, -4.85, bumperMat);
   } else {
-    // Indian National Permit Goods Lorry: Ochre/Red Driver Cab + Taller Corrugated Cargo Bed
     widthM = 2.4;
     lengthM = 8.5;
     lightY = 0.8;
@@ -966,11 +955,9 @@ function buildTrafficVehicleMesh(
       }),
     );
 
-    // Steel ladder chassis frame & fuel tank
     addPart(1.85, 0.24, 8.3, 0, 0.54, 0, bumperMat);
     addPart(0.45, 0.42, 1.15, -0.96, 0.56, -0.9, chromeMat);
 
-    // Forward painted driver cab with windshield, grille, bumper & roof marker lights
     addPart(2.28, 1.72, 2.08, 0, 1.36, -3.14, cabMat);
     addPart(2.12, 0.68, 0.08, 0, 1.74, -4.19, glassMat, -0.12);
     addPart(2.3, 0.56, 0.95, 0, 1.74, -3.15, glassMat);
@@ -982,7 +969,6 @@ function buildTrafficVehicleMesh(
       addPart(0.14, 0.08, 0.12, mx, 2.26, -4.02, rightBlinkerMat);
     }
 
-    // Taller corrugated cargo container / tarpaulin bed + ribs + rear hazard tape
     addPart(2.38, 2.24, 6.08, 0, 1.78, 1.12, cargoMat);
     for (let r = 0; r < 7; r++) {
       addPart(2.43, 2.26, 0.12, 0, 1.78, -1.65 + r * 0.92, bumperMat);
@@ -991,7 +977,6 @@ function buildTrafficVehicleMesh(
     addPart(2.36, 0.24, 0.22, 0, 0.44, 4.2, bumperReflectMat);
   }
 
-  // License plates (front & rear)
   const plateTex = trackT(createLicensePlateTexture(archetype === 'bus' || archetype === 'lorry'));
   const plateMat = trackM(
     new THREE.MeshStandardMaterial({
@@ -1008,7 +993,6 @@ function buildTrafficVehicleMesh(
   rearPlate.position.set(0, 0.44, halfL + 0.03);
   root.add(frontPlate, rearPlate);
 
-  // Grounding Ambient Occlusion Contact Shadow hugged 0.015m above tarmac
   const aoGeo = trackG(new THREE.PlaneGeometry(widthM * 1.28, lengthM * 1.14));
   aoGeo.rotateX(-Math.PI / 2);
   const aoMat = trackM(
@@ -1023,7 +1007,6 @@ function buildTrafficVehicleMesh(
   aoPlane.position.set(0, 0.015, 0);
   root.add(aoPlane);
 
-  // Wheel arches + spinning alloy/steel wheels
   const wheelRadius = archetype === 'bus' || archetype === 'lorry' ? 0.44 : 0.34;
   const wheelGeo = trackG(new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.24, 16));
   wheelGeo.rotateZ(Math.PI / 2);
@@ -1056,7 +1039,6 @@ function buildTrafficVehicleMesh(
     }
   }
 
-  // Multi-cell horizontal LED tail/brake lamps, projector headlights & amber blinkers
   const tailGeo = trackG(new THREE.BoxGeometry(archetype === 'bus' ? 0.56 : 0.38, 0.14, 0.08));
   const headGeo = trackG(new THREE.BoxGeometry(0.4, 0.16, 0.08));
   const blinkGeo = trackG(new THREE.BoxGeometry(0.16, 0.14, 0.09));
@@ -1184,10 +1166,6 @@ function createPlaceholderToonGrad(): THREE.DataTexture {
   return tex;
 }
 
-/**
- * Strips all THREE.BackSide cartoon outline hulls from bikeModelBuilder meshes
- * and upgrades all body, chrome, brushed alloy, carbon & rubber materials to true PBR.
- */
 function upgradeBikeRigToTruePbr(rig: BuiltBikeRig): THREE.Material[] {
   const createdMats: THREE.Material[] = [];
   const outlineChildrenToRemove: { parent: THREE.Object3D; child: THREE.Object3D }[] = [];
@@ -1195,7 +1173,6 @@ function upgradeBikeRigToTruePbr(rig: BuiltBikeRig): THREE.Material[] {
   rig.root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
 
-    // Flag any BackSide black cartoon outline hull for removal
     if (
       obj.material instanceof THREE.MeshBasicMaterial &&
       obj.material.side === THREE.BackSide
@@ -1596,7 +1573,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     headlightBounceLight.position.set(0, 0.7, -14);
     scene.add(headlightBounceLight);
 
-    // 3. Procedural PBR Textures, Contact Shadow, Console Renderer & 3D Track
+    // 3. Procedural PBR Textures, Contact Shadow, Console Renderer & Kerala 4-Route Track System
     const textures = createProceduralTextureLibrary(renderer);
     const contactShadowTex = createContactShadowTexture();
     const placeholderToonGrad = createPlaceholderToonGrad();
@@ -1616,7 +1593,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       }
     });
 
-    // 4. Pure Grounded PBR Materials (ZERO black carton outline hulls!)
+    // 4. Pure Grounded PBR Materials
     const chromePbrMat = new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
       metalness: 0.96,
@@ -1655,7 +1632,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       envMapIntensity: 1.35,
     });
 
-    // Recessed dark mirror glass (metalness: 0.9, roughness: 0.05) instead of flat orange circles
     const recessedMirrorGlassMat = new THREE.MeshStandardMaterial({
       color: 0x0f172a,
       metalness: 0.9,
@@ -2015,7 +1991,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     fluidCap.position.set(0.185, 0.096, -0.01);
     povCockpitGroup.add(fluidCup, fluidCap);
 
-    // Real Metallic Chrome Stalk Mirrors with Dark Recessed Mirror Glass (No orange discs!)
     const stalkMirrorsGroup = new THREE.Group();
     const stalkGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.13, 10);
     const mirrorHousingGeo = new THREE.CylinderGeometry(0.052, 0.048, 0.016, 22);
@@ -2036,7 +2011,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     }
     povCockpitGroup.add(stalkMirrorsGroup);
 
-    // Bar-End Mirrors (Z900) with Dark Recessed Mirror Glass
     const barEndMirrorsGroup = new THREE.Group();
     for (const side of [-1, 1] as const) {
       const arm = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.08, 0.015), darkAnodizedPbrMat);
@@ -2171,33 +2145,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       return built;
     };
 
-    // 9. Alternating Red-and-White 3D Chamfered Rumble Curbs (±3.8m..±4.5m)
-    const apexCurbGeo = new THREE.BoxGeometry(0.68, 0.055, 2.55);
-    const apexCurbRedMat = new THREE.MeshStandardMaterial({
-      color: 0xb91c1c,
-      roughness: 0.58,
-      metalness: 0.08,
-      envMapIntensity: 0.9,
-    });
-    const apexCurbWhiteMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.54,
-      metalness: 0.08,
-      envMapIntensity: 0.95,
-    });
-    const apexCurbRedInst = new THREE.InstancedMesh(apexCurbGeo, apexCurbRedMat, APEX_CURB_BLOCKS);
-    const apexCurbWhiteInst = new THREE.InstancedMesh(
-      apexCurbGeo,
-      apexCurbWhiteMat,
-      APEX_CURB_BLOCKS,
-    );
-    apexCurbRedInst.receiveShadow = true;
-    apexCurbWhiteInst.receiveShadow = true;
-    apexCurbRedInst.frustumCulled = false;
-    apexCurbWhiteInst.frustumCulled = false;
-    scene.add(apexCurbRedInst, apexCurbWhiteInst);
-
-    // 10. Twin Tire-Scrub Ribbons
+    // 9. Twin Tire-Scrub Ribbons
     const scrubGeo = new THREE.PlaneGeometry(0.16, 1.05);
     scrubGeo.rotateX(-Math.PI / 2);
     const scrubMat = new THREE.MeshBasicMaterial({
@@ -2215,7 +2163,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     let scrubCursor = 0;
     let scrubSpawnAccum = 0;
 
-    // 11. Monsoon Downpour GPU Instanced Rain Streaks
+    // 10. Monsoon Downpour GPU Instanced Rain Streaks + Drifting Mountain Mist Banks
     const rainGeo = new THREE.BoxGeometry(0.012, 0.72, 0.012);
     const rainMat = new THREE.MeshBasicMaterial({
       color: 0xbae6fd,
@@ -2235,7 +2183,26 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       rainPos[i * 3 + 2] = -Math.random() * 34;
     }
 
-    // 12. Rear Tire Slip Smoke Particles
+    // Drifting white mountain mist banks for Munnar Gap Road & Monsoon Downpour
+    const mistGroup = new THREE.Group();
+    const mistGeo = new THREE.PlaneGeometry(24, 6.5);
+    const mistMat = new THREE.MeshBasicMaterial({
+      color: 0xe2e8f0,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mistPlanes: THREE.Mesh[] = [];
+    for (let m = 0; m < 6; m++) {
+      const mp = new THREE.Mesh(mistGeo, mistMat);
+      mp.position.set((m % 2 === 0 ? -1 : 1) * (10 + m * 3), 2.4 + (m % 3) * 1.4, -36 - m * 28);
+      mistGroup.add(mp);
+      mistPlanes.push(mp);
+    }
+    scene.add(mistGroup);
+
+    // 11. Rear Tire Slip Smoke Particles
     const smokeGeo = new THREE.IcosahedronGeometry(0.16, 1);
     const smokeMat = new THREE.MeshBasicMaterial({
       color: 0xcbd5e1,
@@ -2251,13 +2218,13 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const smokePos = new Float32Array(SMOKE_COUNT * 3);
     let smokeCursor = 0;
 
-    // 13. Web Audio Curb Thrum + Doppler Near-Miss Whoosh + Dual-Tone Horn
+    // 12. Web Audio Curb Thrum + Doppler Near-Miss Whoosh + Dual-Tone Horn
     const roadAudio = createRoadEffectsAudio();
     hornAudioTriggerRef.current = () => {
       roadAudio.triggerMotorcycleHorn();
     };
 
-    // 14. HDR Post-Processing Composer
+    // 13. HDR Post-Processing Composer
     const composer = new EffectComposer(renderer, {
       frameBufferType: THREE.HalfFloatType,
     });
@@ -2643,8 +2610,36 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         -2,
         (ch.distanceM * 0.18) % 64,
       );
-      ridgeNearMat.color.setHex(isMidnight ? 0x050912 : isMonsoon ? 0x0f1d28 : 0x1e2234);
-      ridgeFarMat.color.setHex(isMidnight ? 0x03060c : isMonsoon ? 0x0a141d : 0x16182c);
+      ridgeNearMat.color.setHex(
+        isMidnight
+          ? 0x050912
+          : isMonsoon
+            ? 0x0f1d28
+            : rId === 'munnar-gap'
+              ? 0x133824
+              : 0x1e2234,
+      );
+      ridgeFarMat.color.setHex(
+        isMidnight
+          ? 0x03060c
+          : isMonsoon
+            ? 0x0a141d
+            : rId === 'munnar-gap'
+              ? 0x0e2a1d
+              : 0x16182c,
+      );
+
+      // Drifting white mountain mist banks in Munnar Gap Road & Monsoon Downpour
+      const showMist = (rId === 'munnar-gap' || isMonsoon) && !isMidnight;
+      mistGroup.visible = showMist;
+      if (showMist) {
+        mistMat.opacity = isMonsoon ? 0.18 : 0.13;
+        for (let m = 0; m < mistPlanes.length; m++) {
+          const mp = mistPlanes[m];
+          const drift = Math.sin(tSec * 0.35 + m * 1.4) * 5.5;
+          mp.position.x = (m % 2 === 0 ? -9 : 9) + drift;
+        }
+      }
 
       seaSunReflectMesh.visible = isSunset && rId === 'malabar-nh66';
       if (seaSunReflectMesh.visible) {
@@ -2687,7 +2682,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       } else if (isMonsoon) {
         (scene.background as THREE.Color).setHex(0x09111a);
         fog.color.setHex(0x13202e);
-        fog.density = 0.0105;
+        fog.density = rId === 'munnar-gap' ? 0.0125 : 0.0105;
         sunLight.intensity = 1.05;
         sunLight.color.setHex(0x93c5fd);
         hemiLight.intensity = 0.68;
@@ -2705,11 +2700,19 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         beamConeMesh.scale.set(1.0, 1.0, highBeamBoostActive ? 1.45 : 0.85);
         beamConeMat.opacity = highBeamBoostActive ? 0.1 : 0.045;
       } else {
-        (scene.background as THREE.Color).setHex(0x161224);
-        fog.color.setHex(0x3a1e24);
-        fog.density = 0.0072;
-        sunLight.intensity = 2.65;
-        sunLight.color.setHex(0xf59e0b);
+        (scene.background as THREE.Color).setHex(
+          rId === 'athirappilly-forest' ? 0x0b1f14 : 0x161224,
+        );
+        fog.color.setHex(
+          rId === 'munnar-gap'
+            ? 0x243b38
+            : rId === 'athirappilly-forest'
+              ? 0x163322
+              : 0x3a1e24,
+        );
+        fog.density = rId === 'munnar-gap' ? 0.0095 : 0.0072;
+        sunLight.intensity = rId === 'athirappilly-forest' ? 2.15 : 2.65;
+        sunLight.color.setHex(rId === 'athirappilly-forest' ? 0xfde047 : 0xf59e0b);
         hemiLight.intensity = 0.96;
         hemiLight.color.setHex(0xfde68a);
         rimLight.color.setHex(0xfb923c);
@@ -2726,6 +2729,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         beamConeMat.opacity = hornFlashActive ? 0.08 : 0;
       }
 
+      // Updates continuous 3D road, kerbs, W-beam barriers, ghat parapets, laterite walls,
+      // tea terraces, coconut palms, broadleaf canopy, bamboo arches & PWD stones
       track.update(ch.distanceM, rId, manIncline, tSec, curWeather);
 
       spX[SPLINE_BEHIND] = 0;
@@ -2778,7 +2783,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         const dG = firstGantryD + g * GANTRY_INTERVAL_M;
         const relD = dG - ch.distanceM;
         const unit = gantryUnits[g];
-        if (relD < -18 || relD > 215) {
+        if (relD < -18 || relD > 215 || rId === 'athirappilly-forest') {
           unit.visible = false;
           continue;
         }
@@ -2898,7 +2903,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         slotMesh.root.position.copy(vehPosScratch);
         slotMesh.root.rotation.set(0, -yawAtVeh + (v.oncoming ? Math.PI : 0), 0);
 
-        // Spin traffic vehicle wheels realistically with speed
         const wheelSpinDelta = (v.speedMps / 0.36) * dt;
         for (let wIdx = 0; wIdx < slotMesh.wheels.length; wIdx++) {
           slotMesh.wheels[wIdx].rotation.x -= wheelSpinDelta;
@@ -2958,42 +2962,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           }
         }
       }
-
-      let redCount = 0;
-      let whiteCount = 0;
-      const curbStepM = 2.6;
-      const firstCurbD = Math.floor(Math.max(0, ch.distanceM - 10) / curbStepM) * curbStepM;
-      const baseIndex = Math.floor(ch.distanceM / curbStepM);
-      for (let s = 0; s < 56; s++) {
-        const dWorld = firstCurbD + s * curbStepM;
-        const relD = dWorld - ch.distanceM;
-        const samp = getRouteSampleAtDistance(rId, dWorld, manIncline);
-        const isCorner = Math.abs(samp.curvature) > 0.06;
-        const blockIdx = baseIndex + s;
-        const isRed = Math.abs(blockIdx) % 2 === 0;
-        const sidesToPlace: readonly number[] = isCorner
-          ? [-1, 1]
-          : Math.abs(blockIdx) % 4 === 0
-            ? [-1, 1]
-            : [];
-
-        for (const side of sidesToPlace) {
-          const yawAtCurb = sampleSplineAtRelDist(relD, side * 4.14, vehPosScratch);
-          dummy.position.set(vehPosScratch.x, vehPosScratch.y + 0.03, vehPosScratch.z);
-          dummy.rotation.set(0, -yawAtCurb, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          if (isRed && redCount < APEX_CURB_BLOCKS) {
-            apexCurbRedInst.setMatrixAt(redCount++, dummy.matrix);
-          } else if (!isRed && whiteCount < APEX_CURB_BLOCKS) {
-            apexCurbWhiteInst.setMatrixAt(whiteCount++, dummy.matrix);
-          }
-        }
-      }
-      apexCurbRedInst.count = redCount;
-      apexCurbWhiteInst.count = whiteCount;
-      apexCurbRedInst.instanceMatrix.needsUpdate = true;
-      apexCurbWhiteInst.instanceMatrix.needsUpdate = true;
 
       if (flame.timestampMs !== lastFlameTs) {
         lastFlameTs = flame.timestampMs;
@@ -3234,9 +3202,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         exteriorHost.visible = false;
         povCockpitGroup.visible = true;
 
-        // Centered helmet-pivot cockpit alignment during ±45° leans:
-        // Camera tracks along the tilted head-neck arc directly above the triple clamp so
-        // the instrument console & both grips remain centered in view without sliding off-screen.
         const bikeRollRad = (-ch.leanAngleDeg * Math.PI) / 180;
         const headPivotHeightM = 1.28 - forkDropM * 0.55;
         const headLatArcOffset = -Math.sin(bikeRollRad) * headPivotHeightM * 0.88;
@@ -3591,10 +3556,13 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       roundPrimaryScreenMat.dispose();
       roundSecondaryScreenMat.dispose();
       rectTftScreenMat.dispose();
-      apexCurbRedMat.dispose();
-      apexCurbWhiteMat.dispose();
+      mistGeo.dispose();
+      mistMat.dispose();
+      scrubGeo.dispose();
       scrubMat.dispose();
+      rainGeo.dispose();
       rainMat.dispose();
+      smokeGeo.dispose();
       smokeMat.dispose();
       shiftLedMats.forEach((m) => m.dispose());
 
@@ -3608,10 +3576,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       roundCupGeo.dispose();
       roundFaceGeo.dispose();
       shiftLedGeo.dispose();
-      apexCurbGeo.dispose();
-      scrubGeo.dispose();
-      rainGeo.dispose();
-      smokeGeo.dispose();
       renderer.dispose();
     };
   }, [liveRefs]);

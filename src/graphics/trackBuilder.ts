@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { getRouteProfile, getRouteSampleAtDistance } from '../data/routes';
 import type { RoadRouteId } from '../data/routes';
+import { safeMergeGeometries } from './geometryUtils';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 
 export type WeatherPreset = 'golden-dusk' | 'night-touge' | 'monsoon-wet';
@@ -73,9 +73,6 @@ function createChamferedKerbTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Black-and-Yellow diagonally striped concrete Ghat Parapet block texture
- */
 function createGhatParapetTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 128;
@@ -104,9 +101,6 @@ function createGhatParapetTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Rust-red Malabar Laterite Stone (#8C3B2B) masonry block texture
- */
 function createLateriteWallTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
@@ -122,7 +116,6 @@ function createLateriteWallTexture(): THREE.CanvasTexture {
       return seed / 0xffffffff;
     };
 
-    // Porous laterite ironstone pitting & warm terracotta grain
     for (let i = 0; i < 2400; i++) {
       const x = Math.floor(rand() * 256);
       const y = Math.floor(rand() * 128);
@@ -131,7 +124,6 @@ function createLateriteWallTexture(): THREE.CanvasTexture {
       ctx.fillRect(x, y, 2, 2);
     }
 
-    // Ashlar laterite block mortar joints
     ctx.fillStyle = '#4a1c13';
     for (let row = 0; row < 4; row++) {
       const y = row * 32;
@@ -151,9 +143,6 @@ function createLateriteWallTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Yellow HAIRPIN BEND chevron warning sign texture
- */
 function createHairpinChevronTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 128;
@@ -166,7 +155,6 @@ function createHairpinChevronTexture(): THREE.CanvasTexture {
     ctx.lineWidth = 6;
     ctx.strokeRect(4, 4, 120, 120);
 
-    // Bold black chevron arrow
     ctx.strokeStyle = '#09090b';
     ctx.lineWidth = 14;
     ctx.lineCap = 'square';
@@ -187,16 +175,12 @@ function createHairpinChevronTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Yellow-and-White Kerala PWD Kilometer Stone texture
- */
 function createPwdKmStoneTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 96;
   canvas.height = 144;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    // Yellow crown (State Highway SH-21) + crisp white lower body
     ctx.fillStyle = '#facc15';
     ctx.fillRect(0, 0, 96, 48);
     ctx.fillStyle = '#f8fafc';
@@ -220,14 +204,9 @@ function createPwdKmStoneTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Builds a single continuous Steel W-Beam Guardrail segment (3.24m corrugated rail + I-beam post)
- * so adjacent instances form an unbroken metallic highway crash barrier.
- */
 function buildSteelWBeamSegmentGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
 
-  // Corrugated W-beam horizontal rail profile (upper ridge, center trough, lower ridge)
   const upperRidge = new THREE.BoxGeometry(0.08, 0.11, SLICE_STEP_M + 0.08);
   upperRidge.translate(0, 0.64, 0);
   parts.push(upperRidge);
@@ -240,7 +219,6 @@ function buildSteelWBeamSegmentGeometry(): THREE.BufferGeometry {
   lowerRidge.translate(0, 0.46, 0);
   parts.push(lowerRidge);
 
-  // Vertical steel I-beam post bolted into the shoulder
   const postWeb = new THREE.BoxGeometry(0.09, 0.82, 0.06);
   postWeb.translate(0.07, 0.41, 0);
   parts.push(postWeb);
@@ -249,24 +227,15 @@ function buildSteelWBeamSegmentGeometry(): THREE.BufferGeometry {
   postFlange.translate(0.07, 0.41, 0.032);
   parts.push(postFlange);
 
-  const merged = mergeGeometries(parts, false);
+  const merged = safeMergeGeometries(parts);
   parts.forEach((p) => p.dispose());
-  if (!merged) {
-    return new THREE.BoxGeometry(0.12, 0.78, SLICE_STEP_M + 0.06);
-  }
-  merged.computeVertexNormals();
   return merged;
 }
 
-/**
- * Builds a procedural Kerala Coconut Palm: curved, ringed grey-brown slender trunk
- * topped with a crown of 9 radiating arched palm frond blades (zero ConeGeometry triangles).
- */
 function buildCoconutPalmGeometries(): {
   trunkGeo: THREE.BufferGeometry;
   crownGeo: THREE.BufferGeometry;
 } {
-  // Curved slender trunk built from 9 stacked tilted ring-segments
   const trunkParts: THREE.BufferGeometry[] = [];
   const segCount = 9;
   const segH = 1.05;
@@ -288,18 +257,15 @@ function buildCoconutPalmGeometries(): {
     tilt += 0.032;
   }
 
-  const trunkGeo = mergeGeometries(trunkParts, false) ?? new THREE.CylinderGeometry(0.12, 0.24, 9.2, 8);
+  const trunkGeo = safeMergeGeometries(trunkParts);
   trunkParts.forEach((p) => p.dispose());
-  trunkGeo.computeVertexNormals();
 
-  // Crown of 9 radiating arched palm frond blades + coconut cluster
   const crownParts: THREE.BufferGeometry[] = [];
   const frondCount = 9;
   for (let f = 0; f < frondCount; f++) {
     const az = (f / frondCount) * Math.PI * 2 + (f % 2) * 0.14;
     const tierPitch = f % 3 === 0 ? 0.28 : f % 3 === 1 ? 0.58 : 0.88;
 
-    // Inner rachis stem + drooping arched frond blade
     const innerBlade = new THREE.BoxGeometry(0.46, 0.045, 1.85);
     innerBlade.translate(0, 0, 0.92);
     innerBlade.rotateX(tierPitch);
@@ -316,17 +282,12 @@ function buildCoconutPalmGeometries(): {
     crownParts.push(outerTip);
   }
 
-  const crownGeo = mergeGeometries(crownParts, false) ?? new THREE.SphereGeometry(1.8, 10, 8);
+  const crownGeo = safeMergeGeometries(crownParts);
   crownParts.forEach((p) => p.dispose());
-  crownGeo.computeVertexNormals();
 
   return { trunkGeo, crownGeo };
 }
 
-/**
- * Builds a Broadleaf Rainforest / Teak Canopy Tree: sturdy buttressed trunk +
- * layered organic multi-icosahedron dappled foliage clusters (soft vertex normals).
- */
 function buildBroadleafCanopyGeometries(): {
   trunkGeo: THREE.BufferGeometry;
   canopyGeo: THREE.BufferGeometry;
@@ -346,11 +307,9 @@ function buildBroadleafCanopyGeometries(): {
   branchR.translate(0.55, 4.4, -0.15);
   trunkParts.push(branchR);
 
-  const trunkGeo = mergeGeometries(trunkParts, false) ?? mainTrunk;
+  const trunkGeo = safeMergeGeometries(trunkParts);
   trunkParts.forEach((p) => p.dispose());
-  trunkGeo.computeVertexNormals();
 
-  // Layered organic multi-icosahedron foliage lobes
   const lobes: { r: number; x: number; y: number; z: number; sx: number; sy: number }[] = [
     { r: 2.35, x: 0, y: 5.8, z: 0, sx: 1.25, sy: 0.85 },
     { r: 1.85, x: -1.55, y: 5.1, z: 0.65, sx: 1.15, sy: 0.82 },
@@ -367,19 +326,12 @@ function buildBroadleafCanopyGeometries(): {
     canopyParts.push(ico);
   }
 
-  const canopyGeo = mergeGeometries(canopyParts, false) ?? new THREE.IcosahedronGeometry(2.5, 1);
+  const canopyGeo = safeMergeGeometries(canopyParts);
   canopyParts.forEach((p) => p.dispose());
-  canopyGeo.computeVertexNormals();
 
-  return { trunkGeo, crownGeo: canopyGeo } as unknown as {
-    trunkGeo: THREE.BufferGeometry;
-    canopyGeo: THREE.BufferGeometry;
-  };
+  return { trunkGeo, canopyGeo };
 }
 
-/**
- * Builds a tall slender Silver-Oak & Bamboo Arch cluster for Munnar & Athirappilly SH-21
- */
 function buildBambooClusterGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const culmOffsets: readonly { x: number; z: number; leanZ: number; leanX: number; h: number }[] = [
@@ -391,6 +343,7 @@ function buildBambooClusterGeometry(): THREE.BufferGeometry {
   ];
 
   for (const c of culmOffsets) {
+    // Indexed CylinderGeometry mixed safely with non-indexed IcosahedronGeometry via safeMergeGeometries
     const stalk = new THREE.CylinderGeometry(0.055, 0.095, c.h, 6);
     stalk.translate(0, c.h * 0.5, 0);
     stalk.rotateZ(c.leanZ);
@@ -398,7 +351,6 @@ function buildBambooClusterGeometry(): THREE.BufferGeometry {
     stalk.translate(c.x, 0, c.z);
     parts.push(stalk);
 
-    // Feathery arching bamboo leaf spray near top
     const spray = new THREE.IcosahedronGeometry(1.15, 1);
     spray.scale(1.35, 0.55, 1.1);
     const tipX = c.x - Math.sin(c.leanZ) * (c.h * 0.88);
@@ -407,9 +359,8 @@ function buildBambooClusterGeometry(): THREE.BufferGeometry {
     parts.push(spray);
   }
 
-  const merged = mergeGeometries(parts, false) ?? new THREE.CylinderGeometry(0.08, 0.1, 9, 6);
+  const merged = safeMergeGeometries(parts);
   parts.forEach((p) => p.dispose());
-  merged.computeVertexNormals();
   return merged;
 }
 
@@ -546,7 +497,7 @@ export function createDynamicTrackSystem(
   reflectorInst.frustumCulled = false;
   group.add(reflectorInst);
 
-  // 6. Continuous Extruded/Instanced Steel W-Beam Crash Barriers (Galvanized rail + I-beam posts)
+  // 6. Continuous Extruded/Instanced Steel W-Beam Crash Barriers
   const wBeamGeo = buildSteelWBeamSegmentGeometry();
   const wBeamMat = new THREE.MeshStandardMaterial({
     map: textures.brushedMetal.albedoMap,
@@ -562,7 +513,7 @@ export function createDynamicTrackSystem(
   wBeamInst.frustumCulled = false;
   group.add(wBeamInst);
 
-  // 7. Black-and-Yellow Diagonally Striped Concrete Ghat Parapet Blocks (Wayanad Churam)
+  // 7. Black-and-Yellow Diagonally Striped Concrete Ghat Parapet Blocks
   const parapetGeo = new THREE.BoxGeometry(0.46, 0.74, 1.45);
   const parapetMat = new THREE.MeshStandardMaterial({
     map: parapetTex,
@@ -576,7 +527,7 @@ export function createDynamicTrackSystem(
   parapetInst.frustumCulled = false;
   group.add(parapetInst);
 
-  // 8. Rust-Red Malabar Laterite Stone (#8C3B2B) Compound Walls (NH-66 Malabar Coast)
+  // 8. Rust-Red Malabar Laterite Stone (#8C3B2B) Compound Walls
   const lateriteGeo = new THREE.BoxGeometry(0.42, 1.35, 3.24);
   const lateriteMat = new THREE.MeshStandardMaterial({
     map: lateriteTex,
@@ -591,7 +542,7 @@ export function createDynamicTrackSystem(
   lateriteInst.frustumCulled = false;
   group.add(lateriteInst);
 
-  // 9. Stepped Emerald-Green Tea Plantation Terraces (Munnar Gap Road NH-85)
+  // 9. Stepped Emerald-Green Tea Plantation Terraces
   const teaTerraceGeo = new THREE.BoxGeometry(4.2, 1.15, 6.45);
   const teaTerraceMat = new THREE.MeshStandardMaterial({
     color: 0x15803d,
@@ -605,7 +556,7 @@ export function createDynamicTrackSystem(
   teaTerraceInst.frustumCulled = false;
   group.add(teaTerraceInst);
 
-  // 10. Yellow HAIRPIN BEND Chevron Signs (Wayanad Churam) & Kerala PWD Kilometer Stones (SH-21)
+  // 10. Yellow HAIRPIN BEND Chevron Signs & Kerala PWD Kilometer Stones
   const chevronGeo = new THREE.BoxGeometry(0.82, 0.82, 0.08);
   const chevronMat = new THREE.MeshStandardMaterial({
     map: chevronTex,
@@ -630,8 +581,7 @@ export function createDynamicTrackSystem(
   pwdStoneInst.frustumCulled = false;
   group.add(pwdStoneInst);
 
-  // 11. Procedural Tropical Kerala Flora (Zero ConeGeometry triangles!)
-  // A) Kerala Coconut Palms (curved ringed trunk + 9 arched palm frond blades)
+  // 11. Procedural Tropical Kerala Flora (All merged cleanly via safeMergeGeometries)
   const { trunkGeo: palmTrunkGeo, crownGeo: palmCrownGeo } = buildCoconutPalmGeometries();
   const palmTrunkMat = new THREE.MeshStandardMaterial({
     color: 0x6b5b4f,
@@ -653,7 +603,6 @@ export function createDynamicTrackSystem(
   palmCrownInst.frustumCulled = false;
   group.add(palmTrunkInst, palmCrownInst);
 
-  // B) Broadleaf Rainforest / Teak Canopy Trees (multi-lobe organic foliage clusters)
   const { trunkGeo: broadTrunkGeo, canopyGeo: broadCanopyGeo } =
     buildBroadleafCanopyGeometries();
   const broadTrunkMat = new THREE.MeshStandardMaterial({
@@ -683,7 +632,6 @@ export function createDynamicTrackSystem(
   broadCanopyInst.frustumCulled = false;
   group.add(broadTrunkInst, broadCanopyInst);
 
-  // C) Slender Silver-Oak & Bamboo Arch Clusters
   const bambooGeo = buildBambooClusterGeometry();
   const bambooMat = new THREE.MeshStandardMaterial({
     color: 0x3f7d3a,
@@ -755,15 +703,14 @@ export function createDynamicTrackSystem(
       sunMesh.position.y = 20 + Math.sin(timeSec * 0.2) * 0.6;
     }
 
-    // Route-specific shoulder & terrain coloration (mossy granite, red earth, tea hillside)
     if (isGhats) {
-      leftTerrainMat.color.setHex(weather === 'night-touge' ? 0x101518 : 0x26322b); // Sheer mossy granite cliff
-      rightTerrainMat.color.setHex(weather === 'night-touge' ? 0x070d14 : 0x132634); // Deep misty valley
+      leftTerrainMat.color.setHex(weather === 'night-touge' ? 0x101518 : 0x26322b);
+      rightTerrainMat.color.setHex(weather === 'night-touge' ? 0x070d14 : 0x132634);
     } else if (isAthirappilly) {
-      leftTerrainMat.color.setHex(weather === 'night-touge' ? 0x1c120d : 0x5c2d1d); // Red-earth forest shoulder
+      leftTerrainMat.color.setHex(weather === 'night-touge' ? 0x1c120d : 0x5c2d1d);
       rightTerrainMat.color.setHex(weather === 'night-touge' ? 0x1c120d : 0x5c2d1d);
     } else if (isMunnar) {
-      leftTerrainMat.color.setHex(weather === 'night-touge' ? 0x0b2416 : 0x166534); // Emerald tea hillside
+      leftTerrainMat.color.setHex(weather === 'night-touge' ? 0x0b2416 : 0x166534);
       rightTerrainMat.color.setHex(weather === 'night-touge' ? 0x0b2416 : 0x166534);
     } else {
       leftTerrainMat.color.setHex(weather === 'night-touge' ? 0x0b1218 : 0x252d26);
@@ -897,7 +844,6 @@ export function createDynamicTrackSystem(
       return true;
     };
 
-    // A) Glowing Cat's-Eye Reflectors every 8m
     let refIdx = 0;
     const refStep = 8;
     const firstRef = Math.floor(Math.max(0, distanceM - 8) / refStep) * refStep;
@@ -912,7 +858,6 @@ export function createDynamicTrackSystem(
     reflectorInst.count = refIdx;
     reflectorInst.instanceMatrix.needsUpdate = true;
 
-    // B) Continuous Steel W-Beam Crash Barriers vs Black-and-Yellow Ghat Parapet Blocks
     let wBeamIdx = 0;
     let parapetIdx = 0;
     const barrierStep = SLICE_STEP_M;
@@ -920,7 +865,6 @@ export function createDynamicTrackSystem(
     const shoulderX = ROAD_HALF_WIDTH + CURB_WIDTH + 0.22;
 
     if (isGhats) {
-      // Wayanad Churam: Black-and-Yellow diagonally striped Concrete Ghat Parapet Blocks on valley drop-off
       const parapetStep = 2.0;
       const firstParapetD = Math.floor(Math.max(0, distanceM - 12) / parapetStep) * parapetStep;
       for (
@@ -933,7 +877,6 @@ export function createDynamicTrackSystem(
         }
       }
     } else if (!isAthirappilly) {
-      // NH-66 Malabar Coast, Munnar Gap Road & Dyno Strip: Continuous Steel W-Beam Crash Barriers
       for (
         let d = firstBarrierD;
         d < distanceM + 208 && wBeamIdx + 1 < MAX_GUARDRAIL_SPANS;
@@ -952,7 +895,6 @@ export function createDynamicTrackSystem(
     parapetInst.count = parapetIdx;
     parapetInst.instanceMatrix.needsUpdate = true;
 
-    // C) Rust-Red Malabar Laterite Compound Walls (#8C3B2B) along NH-66 Malabar Coast
     let lateriteIdx = 0;
     if (isCoastal) {
       const wallStep = SLICE_STEP_M;
@@ -962,7 +904,6 @@ export function createDynamicTrackSystem(
         d < distanceM + 200 && lateriteIdx < MAX_LATERITE_WALLS;
         d += wallStep
       ) {
-        // Rhythmic village compound wall stretches with driveway gaps
         const blockHash = Math.floor(d / wallStep) % 18;
         if (blockHash < 11) {
           if (placeAtWorldD(d, -(shoulderX + 1.55), 0.66)) {
@@ -974,7 +915,6 @@ export function createDynamicTrackSystem(
     lateriteInst.count = lateriteIdx;
     lateriteInst.instanceMatrix.needsUpdate = true;
 
-    // D) Stepped Emerald-Green Tea Plantation Terraces (Munnar Gap Road NH-85)
     let teaIdx = 0;
     if (isMunnar) {
       const teaStep = 6.4;
@@ -984,7 +924,6 @@ export function createDynamicTrackSystem(
         d < distanceM + 205 && teaIdx + 5 < MAX_TEA_TERRACES;
         d += teaStep
       ) {
-        // 3 stepped hillside tiers rising on the left + 2 tiers on the right
         for (let tier = 0; tier < 3; tier++) {
           const latL = -(shoulderX + 2.4 + tier * 3.4);
           const yL = 0.55 + tier * 1.15;
@@ -1004,7 +943,6 @@ export function createDynamicTrackSystem(
     teaTerraceInst.count = teaIdx;
     teaTerraceInst.instanceMatrix.needsUpdate = true;
 
-    // E) Yellow HAIRPIN BEND Chevron Signs (Wayanad Churam) & Kerala PWD Km Stones (SH-21)
     let chevronIdx = 0;
     if (isGhats) {
       const chevStep = 14;
@@ -1016,7 +954,6 @@ export function createDynamicTrackSystem(
       ) {
         const samp = getRouteSampleAtDistance(routeId, d, manualInclinePct);
         if (Math.abs(samp.curvature) > 0.35) {
-          // Place chevron on the outside of the hairpin bend facing the oncoming rider
           const outerSide = samp.curvature > 0 ? -1 : 1;
           const latX = outerSide * (shoulderX + 0.45);
           if (placeAtWorldD(d, latX, 1.15, outerSide * -0.22)) {
@@ -1041,13 +978,11 @@ export function createDynamicTrackSystem(
     pwdStoneInst.count = pwdIdx;
     pwdStoneInst.instanceMatrix.needsUpdate = true;
 
-    // F) Procedural Tropical Kerala Flora (Coconut Palms, Broadleaf Canopy & Bamboo Arches)
     let palmIdx = 0;
     let broadIdx = 0;
     let bambooIdx = 0;
 
     if (isCoastal) {
-      // NH-66 Malabar Coast: Dense leaning Kerala Coconut Palm Groves on both sides
       const palmStep = 10;
       const firstPalmD = Math.floor(Math.max(0, distanceM - 12) / palmStep) * palmStep;
       for (
@@ -1057,7 +992,7 @@ export function createDynamicTrackSystem(
       ) {
         const hash = Math.abs(Math.floor(d / palmStep));
         const latL = -(shoulderX + 2.6 + (hash % 4) * 1.45);
-        const leanL = -0.14 - (hash % 3) * 0.06; // Lean gracefully toward road
+        const leanL = -0.14 - (hash % 3) * 0.06;
         const scaleL = 0.88 + (hash % 4) * 0.12;
         if (placeAtWorldD(d, latL, 0, (hash * 1.3) % (Math.PI * 2))) {
           dummy.rotation.z = leanL;
@@ -1081,7 +1016,6 @@ export function createDynamicTrackSystem(
         }
       }
     } else if (isAthirappilly) {
-      // Athirappilly – Valparai SH-21: Overhanging Broadleaf Rainforest Canopy + Bamboo Arches
       const forestStep = 11;
       const firstForD = Math.floor(Math.max(0, distanceM - 12) / forestStep) * forestStep;
       for (let d = firstForD; d < distanceM + 205; d += forestStep) {
@@ -1108,10 +1042,9 @@ export function createDynamicTrackSystem(
           }
         }
 
-        // Overarching Bamboo clusters leaning across SH-21
         if (hash % 2 === 0 && bambooIdx + 1 < MAX_BAMBOO_CLUMPS) {
           if (placeAtWorldD(d + 2.5, -(shoulderX + 1.15), 0, 0.1)) {
-            dummy.rotation.z = -0.22; // Arch inward over road
+            dummy.rotation.z = -0.22;
             dummy.scale.setScalar(1.05);
             dummy.updateMatrix();
             bambooInst.setMatrixAt(bambooIdx++, dummy.matrix);
@@ -1125,7 +1058,6 @@ export function createDynamicTrackSystem(
         }
       }
     } else if (isMunnar) {
-      // Munnar Gap Road NH-85: Tall Slender Silver-Oak shade trees scattered across tea terraces
       const oakStep = 18;
       const firstOakD = Math.floor(Math.max(0, distanceM - 12) / oakStep) * oakStep;
       for (
@@ -1146,7 +1078,6 @@ export function createDynamicTrackSystem(
         }
       }
     } else if (isGhats) {
-      // Wayanad Churam: Broadleaf cliffside trees perched along upper granite ledges
       const ghatTreeStep = 18;
       const firstGhatD = Math.floor(Math.max(0, distanceM - 12) / ghatTreeStep) * ghatTreeStep;
       for (

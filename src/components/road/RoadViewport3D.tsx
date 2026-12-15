@@ -6,6 +6,8 @@ import {
   EffectComposer,
   EffectPass,
   RenderPass,
+  ToneMappingEffect,
+  ToneMappingMode,
   VignetteEffect,
 } from 'postprocessing';
 import type { EnginePreset } from '../../data/engines';
@@ -1457,7 +1459,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const width = container.clientWidth || 920;
     const height = container.clientHeight || 430;
 
-    // 1. WebGLRenderer + Grounded Stylized-Realism ACES Filmic PBR
+    // 1. WebGLRenderer + Grounded Stylized-Realism PBR
     const renderer = new THREE.WebGLRenderer({
       antialias: false,
       powerPreference: 'high-performance',
@@ -1472,7 +1474,11 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     renderer.shadowMap.enabled = configRef.current.graphicsQuality === 'ultra';
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    // In Ultra mode, ToneMappingEffect runs inside EffectComposer so renderer stays NoToneMapping
+    renderer.toneMapping =
+      configRef.current.graphicsQuality === 'ultra'
+        ? THREE.NoToneMapping
+        : THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
     renderer.domElement.className = 'road-sim-canvas';
     container.innerHTML = '';
@@ -2183,7 +2189,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       rainPos[i * 3 + 2] = -Math.random() * 34;
     }
 
-    // Drifting white mountain mist banks for Munnar Gap Road & Monsoon Downpour
     const mistGroup = new THREE.Group();
     const mistGeo = new THREE.PlaneGeometry(24, 6.5);
     const mistMat = new THREE.MeshBasicMaterial({
@@ -2224,31 +2229,52 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       roadAudio.triggerMotorcycleHorn();
     };
 
-    // 13. HDR Post-Processing Composer
-    const composer = new EffectComposer(renderer, {
-      frameBufferType: THREE.HalfFloatType,
-    });
-    const renderPass = new RenderPass(scene, camera);
-    const bloomEffect = new BloomEffect({
-      intensity: 0.72,
-      luminanceThreshold: 0.7,
-      luminanceSmoothing: 0.24,
-      mipmapBlur: true,
-    });
-    const vignetteEffect = new VignetteEffect({
-      eskil: false,
-      offset: 0.2,
-      darkness: 0.42,
-    });
+    // 13. HDR Post-Processing Composer (multisampling: 0 prevents ANGLE HalfFloat FBO black screens)
+    let composer: EffectComposer | null = null;
+    let composerValid = false;
     const chromaOffset = new THREE.Vector2(0, 0);
-    const chromaEffect = new ChromaticAberrationEffect({
-      offset: chromaOffset,
-      radialModulation: true,
-      modulationOffset: 0.35,
-    });
-    const effectPass = new EffectPass(camera, bloomEffect, vignetteEffect, chromaEffect);
-    composer.addPass(renderPass);
-    composer.addPass(effectPass);
+
+    try {
+      const comp = new EffectComposer(renderer, {
+        frameBufferType: THREE.HalfFloatType,
+        multisampling: 0,
+      });
+      const renderPass = new RenderPass(scene, camera);
+      const bloomEffect = new BloomEffect({
+        intensity: 0.68,
+        luminanceThreshold: 0.74,
+        luminanceSmoothing: 0.25,
+        mipmapBlur: true,
+      });
+      const vignetteEffect = new VignetteEffect({
+        eskil: false,
+        offset: 0.2,
+        darkness: 0.4,
+      });
+      const chromaEffect = new ChromaticAberrationEffect({
+        offset: chromaOffset,
+        radialModulation: true,
+        modulationOffset: 0.35,
+      });
+      const toneMappingEffect = new ToneMappingEffect({
+        mode: ToneMappingMode.ACES_FILMIC,
+      });
+      const effectPass = new EffectPass(
+        camera,
+        bloomEffect,
+        vignetteEffect,
+        chromaEffect,
+        toneMappingEffect,
+      );
+      comp.addPass(renderPass);
+      comp.addPass(effectPass);
+      comp.setSize(width, height);
+      composer = comp;
+      composerValid = true;
+    } catch {
+      composer = null;
+      composerValid = false;
+    }
 
     const domEl = renderer.domElement;
     const onPointerDown = (e: PointerEvent) => {
@@ -2291,7 +2317,9 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      composer.setSize(w, h);
+      if (composer && composerValid) {
+        composer.setSize(w, h);
+      }
       if (speedFxCanvasRef.current) {
         speedFxCanvasRef.current.width = w;
         speedFxCanvasRef.current.height = h;
@@ -2386,6 +2414,19 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         renderer.setPixelRatio(targetDpr);
         renderer.shadowMap.enabled = curQuality === 'ultra';
         sunLight.castShadow = curQuality === 'ultra';
+
+        const useComposerNow = curQuality === 'ultra' && composer !== null && composerValid;
+        renderer.toneMapping = useComposerNow
+          ? THREE.NoToneMapping
+          : THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.12;
+
+        const w = container.clientWidth || window.innerWidth || 920;
+        const h = container.clientHeight || window.innerHeight || 430;
+        renderer.setSize(w, h);
+        if (useComposerNow && composer) {
+          composer.setSize(w, h);
+        }
       }
 
       if (lastRouteForSign !== rId) {
@@ -2629,7 +2670,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
               : 0x16182c,
       );
 
-      // Drifting white mountain mist banks in Munnar Gap Road & Monsoon Downpour
       const showMist = (rId === 'munnar-gap' || isMonsoon) && !isMidnight;
       mistGroup.visible = showMist;
       if (showMist) {
@@ -2729,8 +2769,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         beamConeMat.opacity = hornFlashActive ? 0.08 : 0;
       }
 
-      // Updates continuous 3D road, kerbs, W-beam barriers, ghat parapets, laterite walls,
-      // tea terraces, coconut palms, broadleaf canopy, bamboo arches & PWD stones
       track.update(ch.distanceM, rId, manIncline, tSec, curWeather);
 
       spX[SPLINE_BEHIND] = 0;
@@ -3463,8 +3501,16 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         warningBannerRef.current.style.display = msg ? 'block' : 'none';
       }
 
-      if (curQuality === 'ultra') {
-        composer.render();
+      // Render via EffectComposer in Ultra mode with safe fallback to direct WebGL render
+      if (curQuality === 'ultra' && composer && composerValid) {
+        try {
+          composer.render();
+        } catch {
+          composerValid = false;
+          renderer.toneMapping = THREE.ACESFilmicToneMapping;
+          renderer.toneMappingExposure = 1.12;
+          renderer.render(scene, camera);
+        }
       } else {
         renderer.render(scene, camera);
       }
@@ -3496,7 +3542,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       activeBikeExtraMats.forEach((m) => m.dispose());
       currentEnvRt?.dispose();
       pmremGenerator.dispose();
-      composer.dispose();
+      composer?.dispose();
       track.dispose();
       consoleRenderer.dispose();
       placeholderToonGrad.dispose();

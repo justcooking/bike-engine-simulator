@@ -8,94 +8,60 @@ export interface ChassisState {
   distanceM: number;
   pitchAngleDeg: number; // + = nose up (wheelie), - = nose down (fork dive)
   pitchRateDegPerSec: number;
-  frontCompression: number; // 0 (extended / airborne) .. 1 (bottomed out)
-  rearCompression: number; // 0 .. 1
-  forkCompressionMm: number; // 0..130mm live fork travel
-  leanAngleDeg: number; // -46 (left) .. +46 (right)
-  steerHoldSec: number; // Hold duration for exponential ease-in micro-trim
-  lastSteerSign: number; // -1 | 0 | +1
-  counterSteerFlickTimerSec: number; // 90ms physical counter-steer handlebar flick
-  counterSteerFlickSign: number;
-  handlebarSteerDeg: number; // Visual handlebar steering yaw (includes 90ms counter-steer flick)
-  filteredDriveForceN: number;
-  filteredBrakeForceN: number;
-  filteredNetAccelMps2: number;
-  laneOffsetM: number; // Legacy alias synced with lateralOffsetM
-  lateralOffsetM: number; // -4.5..+4.5 tarmac, ±3.8..±4.5 rumble curb, >±4.5 off-road, ±5.6 guardrail
-  onRumbleCurb: boolean;
-  offRoad: boolean;
-  curbVibration: number; // 1 when riding painted rumble curb, else 0
-  surfaceDragDecelMps2: number; // Extra deceleration from curb / rough shoulder gravel
-  inApexCarve: boolean; // Clean high-speed cornering (>24° lean, >70 km/h on clean tarmac)
-  inSlipstream: boolean;
-  draftFactor: number; // 0 .. 0.38 aerodynamic drag reduction in traffic wake
-  nearMissCount: number;
-  flowMultiplier: number;
-  roadCurvature: number;
-  roadSectionLabel: string;
-  offRoadWarning: boolean;
+  frontCompression: number; // 0..1 normalized fork dive
+  forkCompressionMm: number; // 0..120 mm
+  rearCompression: number; // 0..1 normalized rear shock squat
+  wheelAngleRad: number;
   frontWheelOffGround: boolean;
+  loopOutWarning: boolean;
   rearWheelSpinning: boolean;
   rearWheelHop: boolean;
-  loopOutWarning: boolean;
-  loopOutTimerSec: number;
-  wheelAngleRad: number;
+  leanAngleDeg: number; // -46..+46 deg (+ = right lean)
+  steerYawDeg: number; // -6.5..+6.5 deg subtle nose turn-in into lane changes
+  handlebarSteerDeg: number; // visual counter-steer / bar turn angle
+  lateralOffsetM: number; // -5.2..+5.2 m across tarmac/curb/shoulder
+  lateralVelMps: number; // damped lateral velocity (m/s)
+  laneOffsetM: number; // alias kept synchronized with lateralOffsetM
+  steerHoldSec: number; // continuous keyboard steer hold duration
+  roadGradePct: number;
+  roadCurvature: number;
+  sectionLabel: string;
+  onRumbleCurb: boolean;
+  offRoad: boolean;
+  offRoadWarning: boolean;
+  surfaceDragDecelMps2: number;
+  inApexCarve: boolean;
+  apexCarveSec: number;
+  // 0-100 km/h automated sprint timer
   sprintActive: boolean;
-  sprintArmed: boolean;
   sprintElapsedSec: number;
-  time0To60Sec: number | null;
   time0To100Sec: number | null;
-  topSpeedKph: number;
 }
 
 export interface ChassisStepInput {
   preset: EnginePreset;
   routeId: RoadRouteId;
   manualInclinePct: number;
-  steerInput: number; // -1 (left) .. +1 (right)
   dt: number;
   speedMps: number;
-  netAccelMps2: number;
-  driveForceN: number;
-  brakeForceN: number;
-  engineBrakingTorqueNm: number;
-  overallRatio: number;
-  slipperClutchActive: boolean;
-  runState: EngineRunState;
-  clutchEngagement: number;
+  prevSpeedMps: number;
+  wheelForceN: number;
   throttle: number;
-  gearIndex: number;
   brakeHeld: boolean;
-  state: ChassisState;
-}
-
-export interface ChassisStepOutput {
-  state: ChassisState;
-  roadGradePct: number;
-  roadCurvature: number;
-  roadSectionLabel: string;
-  frontLoadN: number;
-  rearLoadN: number;
-  loadTransferN: number;
-  onRumbleCurb: boolean;
-  offRoad: boolean;
-  curbVibration: number;
-  surfaceDragDecelMps2: number;
-  inApexCarve: boolean;
-  inSlipstream: boolean;
-  draftFactor: number;
+  clutchEngagement: number;
+  clutchDumpHeld: boolean;
+  steerAxis: number; // -1 (left) .. +1 (right)
+  gearIndex: number;
+  runState: EngineRunState;
+  slipperClutchActive: boolean;
+  engineBrakingTorqueNm: number;
 }
 
 const GRAVITY = 9.81;
-const TIRE_MU = 1.08;
-const MAX_FORK_TRAVEL_MM = 130;
-const LOOP_OUT_ANGLE_DEG = 55;
-const COUNTER_STEER_FLICK_SEC = 0.09; // 90ms physical counter-steer flick
-
-// Road lateral geometry (meters from centerline)
-const RUMBLE_CURB_INNER_M = 3.8;
-const ROAD_EDGE_M = 4.5;
-const GUARDRAIL_BOUND_M = 5.6;
+const MAX_FORK_TRAVEL_MM = 120;
+const ROAD_TARMAC_HALF_WIDTH_M = 3.8;
+const ROAD_CURB_OUTER_M = 4.5;
+const ROAD_SHOULDER_LIMIT_M = 5.2;
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -106,391 +72,312 @@ export function createInitialChassisState(): ChassisState {
     distanceM: 0,
     pitchAngleDeg: 0,
     pitchRateDegPerSec: 0,
-    frontCompression: 0.34,
-    rearCompression: 0.38,
-    forkCompressionMm: 44,
-    leanAngleDeg: 0,
-    steerHoldSec: 0,
-    lastSteerSign: 0,
-    counterSteerFlickTimerSec: 0,
-    counterSteerFlickSign: 0,
-    handlebarSteerDeg: 0,
-    filteredDriveForceN: 0,
-    filteredBrakeForceN: 0,
-    filteredNetAccelMps2: 0,
-    laneOffsetM: 0,
-    lateralOffsetM: 0,
-    onRumbleCurb: false,
-    offRoad: false,
-    curbVibration: 0,
-    surfaceDragDecelMps2: 0,
-    inApexCarve: false,
-    inSlipstream: false,
-    draftFactor: 0,
-    nearMissCount: 0,
-    flowMultiplier: 1,
-    roadCurvature: 0,
-    roadSectionLabel: 'LAUNCH STRAIGHT',
-    offRoadWarning: false,
+    frontCompression: 0.14,
+    forkCompressionMm: 17,
+    rearCompression: 0.16,
+    wheelAngleRad: 0,
     frontWheelOffGround: false,
+    loopOutWarning: false,
     rearWheelSpinning: false,
     rearWheelHop: false,
-    loopOutWarning: false,
-    loopOutTimerSec: 0,
-    wheelAngleRad: 0,
+    leanAngleDeg: 0,
+    steerYawDeg: 0,
+    handlebarSteerDeg: 0,
+    lateralOffsetM: 0,
+    lateralVelMps: 0,
+    laneOffsetM: 0,
+    steerHoldSec: 0,
+    roadGradePct: 0,
+    roadCurvature: 0,
+    sectionLabel: 'MAHE – NH-66 LAUNCH STRAIGHT',
+    onRumbleCurb: false,
+    offRoad: false,
+    offRoadWarning: false,
+    surfaceDragDecelMps2: 0,
+    inApexCarve: false,
+    apexCarveSec: 0,
     sprintActive: false,
-    sprintArmed: true,
     sprintElapsedSec: 0,
-    time0To60Sec: null,
     time0To100Sec: null,
-    topSpeedKph: 0,
   };
 }
 
-function getChassisGeometry(preset: EnginePreset): {
-  wheelbaseM: number;
-  cgHeightM: number;
-  staticFrontRatio: number;
-} {
-  switch (preset.id) {
-    case 'duke-390-single':
-      return { wheelbaseM: 1.353, cgHeightM: 0.62, staticFrontRatio: 0.49 };
-    case 'z900-inline4':
-      return { wheelbaseM: 1.455, cgHeightM: 0.61, staticFrontRatio: 0.5 };
-    case 'ronin-225-single':
-      return { wheelbaseM: 1.357, cgHeightM: 0.59, staticFrontRatio: 0.48 };
-    case 'interceptor-650-twin':
-      return { wheelbaseM: 1.4, cgHeightM: 0.58, staticFrontRatio: 0.47 };
-    case 'cb350-single':
-    default:
-      return { wheelbaseM: 1.441, cgHeightM: 0.58, staticFrontRatio: 0.47 };
-  }
-}
+export function stepChassisPhysics(
+  prev: ChassisState,
+  input: ChassisStepInput,
+): ChassisState {
+  const { preset, dt } = input;
+  const safeDt = Math.max(0.001, Math.min(0.05, dt));
+  const massKg = preset.drivetrain.massKg;
+  const wheelRadiusM = preset.drivetrain.wheelRadiusM;
+  const wheelbaseM = preset.chassis.wheelbaseM;
+  const cgHeightM = preset.chassis.cgHeightM;
+  const frontWeightFrac = preset.chassis.frontWeightBias;
+  const rearWeightFrac = 1 - frontWeightFrac;
+  const rearCgDistM = wheelbaseM * frontWeightFrac;
 
-export function stepChassisPhysics(input: ChassisStepInput): ChassisStepOutput {
-  const { preset, routeId, state } = input;
-  const dt = clamp(input.dt, 0.001, 0.05);
-  const massKg = Math.max(80, preset.chassis.massKg);
-  const tireRadiusM = Math.max(0.2, preset.chassis.tireCircumferenceM / (2 * Math.PI));
-  const { wheelbaseM, cgHeightM, staticFrontRatio } = getChassisGeometry(preset);
+  const distanceM = Math.max(0, prev.distanceM + input.speedMps * safeDt);
+  const wheelAngleRad = prev.wheelAngleRad + (input.speedMps * safeDt) / Math.max(0.15, wheelRadiusM);
 
-  const nextDistanceM = Math.max(0, state.distanceM + input.speedMps * dt);
-  const routeSample = getRouteSampleAtDistance(routeId, nextDistanceM, input.manualInclinePct);
+  const routeSample = getRouteSampleAtDistance(
+    input.routeId,
+    distanceM,
+    input.manualInclinePct,
+  );
   const roadGradePct = routeSample.gradePct;
   const roadCurvature = routeSample.curvature;
-  const gradeRad = Math.atan(roadGradePct / 100);
 
-  // First-order low-pass filter on drive/brake/accel transients for weighty, non-jumpy pitch & fork dive
-  const lpfAlpha = 1 - Math.exp(-dt * 14);
-  const filteredDriveForceN =
-    state.filteredDriveForceN + (input.driveForceN - state.filteredDriveForceN) * lpfAlpha;
-  const filteredBrakeForceN =
-    state.filteredBrakeForceN + (input.brakeForceN - state.filteredBrakeForceN) * lpfAlpha;
-  const filteredNetAccelMps2 =
-    state.filteredNetAccelMps2 + (input.netAccelMps2 - state.filteredNetAccelMps2) * lpfAlpha;
-
+  // Longitudinal acceleration (m/s^2)
+  const longAccelMps2 = (input.speedMps - input.prevSpeedMps) / safeDt;
   const weightN = massKg * GRAVITY;
-  const normalTotalN = weightN * Math.cos(gradeRad);
-  const staticFrontN = normalTotalN * staticFrontRatio;
-  const staticRearN = normalTotalN * (1 - staticFrontRatio);
 
-  // Longitudinal load transfer: ΔW = (F_net * cgHeightM) / wheelbaseM
-  const netLongitudinalForceN = massKg * filteredNetAccelMps2;
-  const loadTransferN = (netLongitudinalForceN * cgHeightM) / wheelbaseM;
+  // Dynamic weight transfer during acceleration (+) / braking (-)
+  const transferN = (massKg * longAccelMps2 * cgHeightM) / Math.max(0.9, wheelbaseM);
+  const staticFrontN = weightN * frontWeightFrac;
+  const staticRearN = weightN * rearWeightFrac;
+  const dynamicFrontN = Math.max(0, staticFrontN - transferN);
+  const dynamicRearN = Math.max(200, staticRearN + transferN);
 
-  const frontLoadN = Math.max(0, staticFrontN - loadTransferN);
-  const rearLoadN = Math.max(0, staticRearN + loadTransferN);
-
-  const maxRearGripN = TIRE_MU * Math.max(200, rearLoadN);
+  // Rear tire traction limit (wet-weather / road tire mu ~ 1.15)
+  const maxRearTractionN = dynamicRearN * 1.15;
   const rearWheelSpinning =
-    filteredDriveForceN > maxRearGripN && input.throttle > 0.45 && input.gearIndex >= 1;
-  const strongEngineBrakeBackForce =
-    filteredDriveForceN < -maxRearGripN * 0.72 || input.slipperClutchActive;
+    input.runState === 'RUNNING' &&
+    input.gearIndex > 0 &&
+    input.wheelForceN > maxRearTractionN * 0.92 &&
+    (input.clutchDumpHeld || input.throttle > 0.72);
+
+  // Rear wheel hop on aggressive downshift without slipper clutch
   const rearWheelHop =
-    strongEngineBrakeBackForce &&
-    Math.abs(input.speedMps) > 3.5 &&
-    (!preset.transmission.hasSlipperClutch || input.slipperClutchActive);
+    input.engineBrakingTorqueNm > 32 &&
+    input.speedMps > 6 &&
+    !preset.transmission.hasSlipperClutch &&
+    !input.slipperClutchActive;
 
-  // Pitch, Fork Dive & Wheelie rigid-body dynamics
-  let pitchAngleDeg = state.pitchAngleDeg;
-  let pitchRateDegPerSec = state.pitchRateDegPerSec;
-  let loopOutTimerSec = Math.max(0, state.loopOutTimerSec - dt);
-  let loopOutWarning = loopOutTimerSec > 0;
+  // Wheelie pitch torque about rear contact patch:
+  // Lifting torque = F_drive * h_cg, Restoring gravity torque = m*g * a_rear * cos(theta)
+  const thetaRad = (Math.max(0, prev.pitchAngleDeg) * Math.PI) / 180;
+  const effectiveDriveN = Math.min(input.wheelForceN, maxRearTractionN * 1.12);
+  const launchMultiplier =
+    input.gearIndex === 1 && input.clutchDumpHeld ? 1.28 : input.gearIndex === 1 ? 1.1 : 1.0;
 
-  const liftExcessN = Math.max(0, loadTransferN - staticFrontN * 0.68);
-  const wheelieDriveTorque =
-    input.gearIndex >= 1 && input.gearIndex <= 3 && filteredDriveForceN > 0 && input.speedMps > 0.3
-      ? (liftExcessN / Math.max(1, staticFrontN)) * 220
-      : 0;
+  const liftTorqueNm =
+    Math.max(0, effectiveDriveN) * cgHeightM * launchMultiplier * preset.chassis.wheeliePropensity;
+  const restoreTorqueNm = weightN * rearCgDistM * Math.cos(thetaRad);
+  const brakeDropTorqueNm = input.brakeHeld ? 1650 : 0;
 
-  const brakeDiveTorque =
-    (filteredBrakeForceN / weightN) * 65 +
-    (input.engineBrakingTorqueNm > 1 && input.overallRatio > 0
-      ? Math.min(28, (input.engineBrakingTorqueNm * input.overallRatio) / 95)
-      : 0);
+  let pitchAngleDeg = prev.pitchAngleDeg;
+  let pitchRateDegPerSec = prev.pitchRateDegPerSec;
+  let frontWheelOffGround = prev.frontWheelOffGround;
 
-  if (wheelieDriveTorque > 4 || pitchAngleDeg > 1.5) {
-    const gravityRestore = 46 * Math.sin((Math.max(0, pitchAngleDeg) * Math.PI) / 180) + 28;
-    const rearBrakeSave = input.brakeHeld ? 165 : 0;
-    const pitchAccel =
-      wheelieDriveTorque - gravityRestore - rearBrakeSave - pitchRateDegPerSec * 3.1;
-    pitchRateDegPerSec += pitchAccel * dt;
-    pitchAngleDeg += pitchRateDegPerSec * dt;
+  const pitchInertia = massKg * 0.42;
 
-    if (pitchAngleDeg < 0) {
+  if (liftTorqueNm > restoreTorqueNm * 0.96 || prev.pitchAngleDeg > 0.6) {
+    const netTorqueNm = liftTorqueNm - restoreTorqueNm - brakeDropTorqueNm;
+    const angularAccelDeg = ((netTorqueNm / pitchInertia) * 180) / Math.PI;
+    pitchRateDegPerSec += angularAccelDeg * safeDt;
+    pitchRateDegPerSec *= Math.exp(-2.8 * safeDt);
+    pitchAngleDeg += pitchRateDegPerSec * safeDt;
+
+    if (pitchAngleDeg <= 0) {
       pitchAngleDeg = 0;
-      pitchRateDegPerSec = -pitchRateDegPerSec * 0.2;
-    }
-
-    if (pitchAngleDeg > LOOP_OUT_ANGLE_DEG) {
-      loopOutWarning = true;
-      loopOutTimerSec = 1.8;
-      pitchAngleDeg = 20;
-      pitchRateDegPerSec = -48;
+      pitchRateDegPerSec = 0;
+      frontWheelOffGround = false;
+    } else {
+      frontWheelOffGround = pitchAngleDeg > 1.8;
     }
   } else {
-    const targetGroundedPitchDeg = clamp(
-      (loadTransferN / weightN) * 14 - brakeDiveTorque * 0.14,
-      -8.5,
-      5.0,
-    );
-    const springK = 56;
-    const dampC = 12.2;
-    const pitchAccel =
-      (targetGroundedPitchDeg - pitchAngleDeg) * springK - pitchRateDegPerSec * dampC;
-    pitchRateDegPerSec += pitchAccel * dt;
-    pitchAngleDeg = clamp(pitchAngleDeg + pitchRateDegPerSec * dt, -9.5, 58);
+    // Nose-dive negative pitch under braking
+    const targetDiveDeg = input.brakeHeld && Math.abs(input.speedMps) > 0.8
+      ? clamp(longAccelMps2 * 0.85, -8.5, 0)
+      : 0;
+    pitchAngleDeg += (targetDiveDeg - pitchAngleDeg) * Math.min(1, safeDt * 12);
+    pitchRateDegPerSec = 0;
+    frontWheelOffGround = false;
   }
 
-  const frontWheelOffGround = pitchAngleDeg > 3.2;
+  // Clamp extreme loop-out angle to 62 deg
+  pitchAngleDeg = clamp(pitchAngleDeg, -9, 62);
+  const loopOutWarning = pitchAngleDeg >= 55;
 
+  // Front fork compression (0..120mm) and rear shock squat
   const targetFrontComp = frontWheelOffGround
-    ? 0.04
+    ? 0.02
     : clamp(
-        0.32 +
-          ((frontLoadN - staticFrontN) / Math.max(1, staticFrontN)) * 0.42 +
-          (input.brakeHeld ? 0.24 : 0),
-        0.05,
-        0.96,
+        0.16 +
+          (dynamicFrontN - staticFrontN) / Math.max(900, staticFrontN * 1.45) +
+          (input.brakeHeld && Math.abs(input.speedMps) > 0.6 ? 0.34 : 0),
+        0.04,
+        0.98,
       );
-  const targetRearComp = clamp(
-    0.36 +
-      ((rearLoadN - staticRearN) / Math.max(1, staticRearN)) * 0.38 +
-      (frontWheelOffGround ? 0.18 : 0),
-    0.08,
-    0.96,
-  );
-
   const frontCompression =
-    state.frontCompression + (targetFrontComp - state.frontCompression) * clamp(dt * 12, 0, 1);
-  const rearCompression =
-    state.rearCompression + (targetRearComp - state.rearCompression) * clamp(dt * 12, 0, 1);
+    prev.frontCompression + (targetFrontComp - prev.frontCompression) * Math.min(1, safeDt * 14);
   const forkCompressionMm = frontCompression * MAX_FORK_TRAVEL_MM;
 
-  // =========================================================================
-  // Buttery Non-Linear Ease-In Steering, Speed-Damped Roll & 90ms Counter-Steer Flick
-  // =========================================================================
-  const speedMps = Math.max(0, input.speedMps);
-  const speedKph = speedMps * 3.6;
-  const steerMag = Math.abs(input.steerInput);
-  const steerSign = steerMag > 0.03 ? Math.sign(input.steerInput) : 0;
-
-  let steerHoldSec = state.steerHoldSec;
-  let counterSteerFlickTimerSec = Math.max(0, state.counterSteerFlickTimerSec - dt);
-  let counterSteerFlickSign = state.counterSteerFlickSign;
-
-  if (steerSign !== 0) {
-    if (steerSign !== state.lastSteerSign) {
-      steerHoldSec = dt;
-      if (speedKph > 18) {
-        counterSteerFlickTimerSec = COUNTER_STEER_FLICK_SEC;
-        counterSteerFlickSign = -steerSign;
-      }
-    } else {
-      steerHoldSec = Math.min(1.5, steerHoldSec + dt);
-    }
-  } else {
-    steerHoldSec = 0;
-  }
-
-  const easeInFactor =
-    steerSign === 0
-      ? 0
-      : steerHoldSec < 0.18
-        ? 0.08 + 0.92 * Math.pow(steerHoldSec / 0.18, 2.35)
-        : 1.0;
-
-  const speedDampT = clamp((speedKph - 40) / 100, 0, 1);
-  const maxRollRateDegPerSec = 120 - speedDampT * 66;
-  const selfCenterRateDegPerSec = 130;
-
-  const maxSafeLeanDeg = clamp(4 + (speedKph / 55) * 42, 4, 46);
-  let leanAngleDeg = state.leanAngleDeg;
-
-  if (steerSign !== 0) {
-    const targetLean = clamp(input.steerInput, -1, 1) * maxSafeLeanDeg;
-    const stepDeg = maxRollRateDegPerSec * easeInFactor * dt;
-    const diff = targetLean - leanAngleDeg;
-    leanAngleDeg += Math.sign(diff) * Math.min(Math.abs(diff), stepDeg);
-  } else {
-    const stepDeg = selfCenterRateDegPerSec * dt;
-    if (Math.abs(leanAngleDeg) <= stepDeg) {
-      leanAngleDeg = 0;
-    } else {
-      leanAngleDeg -= Math.sign(leanAngleDeg) * stepDeg;
-    }
-  }
-
-  const flickWave =
-    counterSteerFlickTimerSec > 0
-      ? Math.sin((counterSteerFlickTimerSec / COUNTER_STEER_FLICK_SEC) * Math.PI) *
-        counterSteerFlickSign *
-        7.5
-      : 0;
-  const targetBarDeg = leanAngleDeg * 0.22 + flickWave;
-  const handlebarSteerDeg =
-    state.handlebarSteerDeg + (targetBarDeg - state.handlebarSteerDeg) * clamp(dt * 24, 0, 1);
-
-  // =========================================================================
-  // Real Lateral Cornering: Lean Steer vs. v_mps² Centrifugal Drift & Curbs
-  // =========================================================================
-  const prevLatM = Number.isFinite(state.lateralOffsetM) ? state.lateralOffsetM : state.laneOffsetM;
-  const leanRad = (leanAngleDeg * Math.PI) / 180;
-
-  const trailBrakeBite =
-    input.brakeHeld && Math.abs(leanAngleDeg) > 8 && speedKph > 25 ? 1.12 : 1.0;
-
-  const speedFactor = speedKph > 2 ? Math.min(7.2, speedMps * 0.24) : 0;
-  const offRoadGripScale = Math.abs(prevLatM) > ROAD_EDGE_M ? 0.65 : 1.0;
-  const steerLateralMps =
-    Math.tan(leanRad) * speedFactor * trailBrakeBite * offRoadGripScale;
-
-  const centrifugalDriftMps = -roadCurvature * (speedMps * speedMps) * 0.0052;
-
-  let guardrailGuideMps = 0;
-  if (Math.abs(prevLatM) > ROAD_EDGE_M + 0.35) {
-    const excessM = Math.abs(prevLatM) - (ROAD_EDGE_M + 0.35);
-    guardrailGuideMps = -Math.sign(prevLatM) * (1.2 + excessM * 3.8);
-  }
-
-  const lateralOffsetM = clamp(
-    prevLatM + (steerLateralMps + centrifugalDriftMps + guardrailGuideMps) * dt,
-    -GUARDRAIL_BOUND_M,
-    GUARDRAIL_BOUND_M,
+  const targetRearComp = clamp(
+    0.18 +
+      (dynamicRearN - staticRearN) / Math.max(1000, staticRearN * 1.65) +
+      (frontWheelOffGround ? 0.28 : 0),
+    0.05,
+    0.96,
   );
-  const absLatM = Math.abs(lateralOffsetM);
+  const rearCompression =
+    prev.rearCompression + (targetRearComp - prev.rearCompression) * Math.min(1, safeDt * 13);
 
-  const onRumbleCurb = absLatM >= RUMBLE_CURB_INNER_M && absLatM <= ROAD_EDGE_M;
-  const offRoad = absLatM > ROAD_EDGE_M;
-  const curbVibration = onRumbleCurb && speedKph > 4 ? 1 : 0;
+  // =========================================================================
+  // PASS 2: SNAPPY, GAME-READY STEERING & HANDLING
+  // Instant tap-to-dodge bite, direct speed-scaled lane weaving, crisp return-to-center,
+  // rebalanced centrifugal cornering pull, and synchronized visual lean + turn-in yaw.
+  // =========================================================================
+  const absSpeedMps = Math.abs(input.speedMps);
+  const rawSteer = clamp(input.steerAxis, -1, 1);
+  const isSteering = Math.abs(rawSteer) > 0.04;
+  const steerHoldSec = isSteering ? Math.min(1, prev.steerHoldSec + safeDt) : 0;
 
-  let surfaceDragDecelMps2 = 0;
-  if (offRoad && speedMps > 0.5) {
-    const shoulderDepth = clamp((absLatM - ROAD_EDGE_M) / (GUARDRAIL_BOUND_M - ROAD_EDGE_M), 0, 1);
-    surfaceDragDecelMps2 = 2.6 + shoulderDepth * 2.4 + speedMps * 0.14;
-  } else if (onRumbleCurb && speedMps > 0.5) {
-    surfaceDragDecelMps2 = 0.55 + speedMps * 0.025;
+  // Instant 72% initial dodge bite ramping smoothly to 100% over 85ms (zero sluggish delay)
+  const tapRamp = 0.72 + 0.28 * (1 - Math.exp(-steerHoldSec / 0.085));
+  const steerMag = Math.abs(rawSteer) < 0.99 ? Math.abs(rawSteer) : tapRamp;
+  const effectiveSteer = isSteering ? Math.sign(rawSteer) * steerMag : 0;
+
+  // Smooth speed scaling: stable at walking pace, razor-sharp from 25 km/h to 180+ km/h
+  const lowSpeedFactor = clamp(absSpeedMps / 7.5, 0, 1);
+  const highwayAgilityBoost = clamp((absSpeedMps - 14) / 36, 0, 1);
+  const lateralAuthorityMps = lowSpeedFactor * (6.6 + highwayAgilityBoost * 1.4);
+  const riderLateralVel = effectiveSteer * lateralAuthorityMps;
+
+  // Rebalanced cornering centrifugal force: feels planted when carving into a turn, never icy
+  const rawCentrifugal =
+    -roadCurvature * Math.min(absSpeedMps * absSpeedMps, 1600) * 0.002;
+  const carvingIntoCorner =
+    isSteering &&
+    Math.abs(roadCurvature) > 0.04 &&
+    Math.sign(effectiveSteer) === Math.sign(roadCurvature);
+  const centrifugalPush = clamp(
+    carvingIntoCorner ? rawCentrifugal * 0.42 : rawCentrifugal,
+    -2.6,
+    2.6,
+  );
+
+  // Snappy lateral velocity tracking with aggressive settle damping when keys are released
+  const targetLateralVel = riderLateralVel + centrifugalPush;
+  const lateralVelResponse = isSteering ? 18.5 : 16.5;
+  let lateralVelMps =
+    prev.lateralVelMps +
+    (targetLateralVel - prev.lateralVelMps) * Math.min(1, safeDt * lateralVelResponse);
+
+  if (!isSteering && Math.abs(roadCurvature) < 0.03 && Math.abs(lateralVelMps) < 0.04) {
+    lateralVelMps = 0;
   }
 
+  let lateralOffsetM = prev.lateralOffsetM + lateralVelMps * safeDt;
+  if (lateralOffsetM >= ROAD_SHOULDER_LIMIT_M) {
+    lateralOffsetM = ROAD_SHOULDER_LIMIT_M;
+    if (lateralVelMps > 0) lateralVelMps = 0;
+  } else if (lateralOffsetM <= -ROAD_SHOULDER_LIMIT_M) {
+    lateralOffsetM = -ROAD_SHOULDER_LIMIT_M;
+    if (lateralVelMps < 0) lateralVelMps = 0;
+  }
+
+  // Synchronized motorcycle lean angle (±46°) with fast flick-in & crisp stand-up
+  const maxLeanDeg = 46;
+  const cornerLeanBiasDeg = roadCurvature * 12 * lowSpeedFactor;
+  const targetLeanDeg = clamp(
+    effectiveSteer * maxLeanDeg * lowSpeedFactor + cornerLeanBiasDeg,
+    -maxLeanDeg,
+    maxLeanDeg,
+  );
+  const leanRate = isSteering ? 14.5 : 12.5;
+  const leanAngleDeg =
+    prev.leanAngleDeg + (targetLeanDeg - prev.leanAngleDeg) * Math.min(1, safeDt * leanRate);
+
+  // Subtle nose turn-in yaw (±6°) so the bike points into lane changes instead of sliding sideways
+  const targetYawDeg = clamp((lateralVelMps / 7.5) * 6.0, -6.5, 6.5);
+  const steerYawDeg =
+    prev.steerYawDeg + (targetYawDeg - prev.steerYawDeg) * Math.min(1, safeDt * 15.0);
+
+  // Visual handlebar steer angle: slight counter-steer above 30 km/h, direct steer at walking pace
+  const targetBarDeg =
+    absSpeedMps > 8.3
+      ? -effectiveSteer * 5.2
+      : effectiveSteer * 18.0;
+  const handlebarSteerDeg =
+    prev.handlebarSteerDeg + (targetBarDeg - prev.handlebarSteerDeg) * Math.min(1, safeDt * 16);
+
+  // Lateral surface zones:
+  // Tarmac: |offset| <= 3.8m | Rumble Curb: 3.8..4.5m | Rough Gravel Shoulder: > 4.5m
+  const absLat = Math.abs(lateralOffsetM);
+  const onRumbleCurb = absLat > ROAD_TARMAC_HALF_WIDTH_M && absLat <= ROAD_CURB_OUTER_M;
+  const offRoad = absLat > ROAD_CURB_OUTER_M;
+  const offRoadWarning = offRoad;
+  const surfaceDragDecelMps2 = offRoad ? 4.4 : onRumbleCurb ? 0.65 : 0;
+
+  // Apex Carve detection: hugging inside apex edge at >28° lean and >55 km/h
+  const absKph = absSpeedMps * 3.6;
   const inApexCarve =
-    Math.abs(leanAngleDeg) > 24 &&
-    speedKph > 70 &&
-    !onRumbleCurb &&
     !offRoad &&
-    absLatM < RUMBLE_CURB_INNER_M;
+    Math.abs(roadCurvature) > 0.14 &&
+    absKph > 55 &&
+    Math.abs(leanAngleDeg) > 28 &&
+    Math.sign(leanAngleDeg) === Math.sign(roadCurvature) &&
+    Math.sign(lateralOffsetM) === Math.sign(roadCurvature) &&
+    absLat >= 1.9;
+  const apexCarveSec = inApexCarve ? prev.apexCarveSec + safeDt : 0;
 
-  const offRoadWarning = (onRumbleCurb || offRoad) && speedKph > 12;
-
-  const trafficTelemetry = getSharedTrafficTelemetry();
-
-  const spinBonus = rearWheelSpinning ? 1.45 : 1.0;
-  const wheelAngleRad =
-    (state.wheelAngleRad + ((input.speedMps * spinBonus) / tireRadiusM) * dt) % (Math.PI * 2);
-
-  let sprintActive = state.sprintActive;
-  let sprintArmed = state.sprintArmed;
-  let sprintElapsedSec = state.sprintElapsedSec;
-  let time0To60Sec = state.time0To60Sec;
-  let time0To100Sec = state.time0To100Sec;
-  const topSpeedKph = Math.max(state.topSpeedKph, speedKph);
+  // Automated 0-100 km/h Drag Sprint Timer
+  const speedKph = input.speedMps * 3.6;
+  let sprintActive = prev.sprintActive;
+  let sprintElapsedSec = prev.sprintElapsedSec;
+  let time0To100Sec = prev.time0To100Sec;
 
   if (speedKph < 0.8) {
-    sprintArmed = true;
     sprintActive = false;
     sprintElapsedSec = 0;
-  } else if (sprintArmed && !sprintActive && speedKph >= 1.2) {
+  } else if (!sprintActive && prev.distanceM >= 0 && input.prevSpeedMps * 3.6 < 2.0 && speedKph >= 2.0) {
     sprintActive = true;
-    sprintArmed = false;
-    sprintElapsedSec = 0;
-    time0To60Sec = null;
+    sprintElapsedSec = safeDt;
     time0To100Sec = null;
   } else if (sprintActive) {
-    sprintElapsedSec += dt;
-    if (time0To60Sec === null && speedKph >= 60) {
-      time0To60Sec = sprintElapsedSec;
-    }
-    if (time0To100Sec === null && speedKph >= 100) {
+    sprintElapsedSec += safeDt;
+    if (speedKph >= 100) {
       time0To100Sec = sprintElapsedSec;
       sprintActive = false;
     }
   }
 
   return {
-    state: {
-      distanceM: nextDistanceM,
-      pitchAngleDeg,
-      pitchRateDegPerSec,
-      frontCompression,
-      rearCompression,
-      forkCompressionMm,
-      leanAngleDeg,
-      steerHoldSec,
-      lastSteerSign: steerSign,
-      counterSteerFlickTimerSec,
-      counterSteerFlickSign,
-      handlebarSteerDeg,
-      filteredDriveForceN,
-      filteredBrakeForceN,
-      filteredNetAccelMps2,
-      laneOffsetM: lateralOffsetM,
-      lateralOffsetM,
-      onRumbleCurb,
-      offRoad,
-      curbVibration,
-      surfaceDragDecelMps2,
-      inApexCarve,
-      inSlipstream: trafficTelemetry.inSlipstream,
-      draftFactor: trafficTelemetry.draftFactor,
-      nearMissCount: trafficTelemetry.nearMissCount,
-      flowMultiplier: trafficTelemetry.flowMultiplier,
-      roadCurvature,
-      roadSectionLabel: routeSample.sectionLabel,
-      offRoadWarning,
-      frontWheelOffGround,
-      rearWheelSpinning,
-      rearWheelHop,
-      loopOutWarning,
-      loopOutTimerSec,
-      wheelAngleRad,
-      sprintActive,
-      sprintArmed,
-      sprintElapsedSec,
-      time0To60Sec,
-      time0To100Sec,
-      topSpeedKph,
-    },
+    distanceM,
+    pitchAngleDeg,
+    pitchRateDegPerSec,
+    frontCompression,
+    forkCompressionMm,
+    rearCompression,
+    wheelAngleRad,
+    frontWheelOffGround,
+    loopOutWarning,
+    rearWheelSpinning,
+    rearWheelHop,
+    leanAngleDeg,
+    steerYawDeg,
+    handlebarSteerDeg,
+    lateralOffsetM,
+    lateralVelMps,
+    laneOffsetM: lateralOffsetM,
+    steerHoldSec,
     roadGradePct,
     roadCurvature,
-    roadSectionLabel: routeSample.sectionLabel,
-    frontLoadN,
-    rearLoadN,
-    loadTransferN,
+    sectionLabel: (() => {
+      const tr = getSharedTrafficTelemetry();
+      return tr.inSlipstream
+        ? `${routeSample.sectionLabel} · SLIPSTREAM -${Math.round(tr.draftFactor * 100)}%`
+        : routeSample.sectionLabel;
+    })(),
     onRumbleCurb,
     offRoad,
-    curbVibration,
+    offRoadWarning,
     surfaceDragDecelMps2,
     inApexCarve,
-    inSlipstream: trafficTelemetry.inSlipstream,
-    draftFactor: trafficTelemetry.draftFactor,
+    apexCarveSec,
+    sprintActive,
+    sprintElapsedSec,
+    time0To100Sec,
   };
 }

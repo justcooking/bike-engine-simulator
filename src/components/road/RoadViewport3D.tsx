@@ -9,6 +9,7 @@ import type { ExhaustProfile } from '../../data/exhausts';
 import { getRouteSampleAtDistance } from '../../data/routes';
 import type { RoadCameraMode, RoadRouteId } from '../../data/routes';
 import type { ChassisState } from '../../physics/chassis';
+import { createInitialChassisState } from '../../physics/chassis';
 import { getSharedRevLimiterState } from '../../physics/drivetrain';
 import type { EngineRunState } from '../../physics/drivetrain';
 import {
@@ -36,6 +37,7 @@ import type { ExhaustFlameState } from '../EngineCadCanvas';
 import './roadViewport.css';
 
 export type GraphicsQuality = 'ultra' | 'performance';
+export type GameLoopMode = 'free-ride' | 'cut-up' | 'time-attack';
 
 export interface RoadViewportLiveRefs {
   rpmRef: React.MutableRefObject<number>;
@@ -73,6 +75,16 @@ interface RidePersonalBests {
   best0To100Sec: number | null;
   bestFlowStreak: number;
   totalDistanceKm: number;
+  bestCutUpScore: number;
+  bestTimeAttackSecByRoute: Partial<Record<RoadRouteId, number>>;
+}
+
+interface GhostFrame {
+  d: number;
+  lat: number;
+  lean: number;
+  pitch: number;
+  t: number;
 }
 
 interface SplineSamplePose {
@@ -80,7 +92,12 @@ interface SplineSamplePose {
   pitch: number;
 }
 
-const PERSONAL_BESTS_STORAGE_KEY = 'bikeSimPersonalBests_v1';
+const PERSONAL_BESTS_STORAGE_KEY = 'bikeSimPersonalBests_v2';
+const GHOST_RUN_STORAGE_PREFIX = 'bikeSimGhostRun_v1_';
+const CUT_UP_DURATION_SEC = 120;
+const TIME_ATTACK_TARGET_M = 2000;
+const MAX_SCRAPES_CUT_UP = 3;
+
 const RAIN_COUNT = 320;
 const SMOKE_COUNT = 32;
 const TIRE_SCRUB_COUNT = 56;
@@ -106,6 +123,12 @@ const TRAFFIC_MODE_OPTIONS: readonly { id: TrafficMode; label: string }[] = [
   { id: 'rush', label: 'NH-66 Rush' },
 ];
 
+const GAME_MODE_OPTIONS: readonly { id: GameLoopMode; label: string }[] = [
+  { id: 'free-ride', label: 'Free Ride' },
+  { id: 'cut-up', label: 'Cut-Up Score' },
+  { id: 'time-attack', label: '2km Time Attack' },
+];
+
 interface KeycapLegendEntry {
   id: string;
   keyLabel: string;
@@ -127,14 +150,28 @@ const FULLSCREEN_KEYCAPS: readonly KeycapLegendEntry[] = [
   { id: 'clutch', keyLabel: 'Space', actionLabel: 'Clutch', codes: ['Space', 'KeyC'] },
   { id: 'cam', keyLabel: 'V', actionLabel: 'Cam', codes: ['KeyV'] },
   { id: 'pass', keyLabel: 'H', actionLabel: 'Pass', codes: ['KeyH'] },
+  { id: 'restart', keyLabel: 'R', actionLabel: 'Restart', codes: ['KeyR'] },
   { id: 'exit', keyLabel: 'F', actionLabel: 'Exit', codes: ['KeyF'] },
 ];
+
+function computeStarsForTimeAttack(elapsedSec: number): 1 | 2 | 3 {
+  if (elapsedSec <= 48) return 3;
+  if (elapsedSec <= 64) return 2;
+  return 1;
+}
 
 function loadPersonalBests(): RidePersonalBests {
   try {
     const raw = window.localStorage.getItem(PERSONAL_BESTS_STORAGE_KEY);
     if (!raw) {
-      return { topSpeedKph: 0, best0To100Sec: null, bestFlowStreak: 0, totalDistanceKm: 0 };
+      return {
+        topSpeedKph: 0,
+        best0To100Sec: null,
+        bestFlowStreak: 0,
+        totalDistanceKm: 0,
+        bestCutUpScore: 0,
+        bestTimeAttackSecByRoute: {},
+      };
     }
     const parsed = JSON.parse(raw) as Partial<RidePersonalBests>;
     return {
@@ -154,9 +191,24 @@ function loadPersonalBests(): RidePersonalBests {
         typeof parsed.totalDistanceKm === 'number' && Number.isFinite(parsed.totalDistanceKm)
           ? parsed.totalDistanceKm
           : 0,
+      bestCutUpScore:
+        typeof parsed.bestCutUpScore === 'number' && Number.isFinite(parsed.bestCutUpScore)
+          ? parsed.bestCutUpScore
+          : 0,
+      bestTimeAttackSecByRoute:
+        parsed.bestTimeAttackSecByRoute && typeof parsed.bestTimeAttackSecByRoute === 'object'
+          ? parsed.bestTimeAttackSecByRoute
+          : {},
     };
   } catch {
-    return { topSpeedKph: 0, best0To100Sec: null, bestFlowStreak: 0, totalDistanceKm: 0 };
+    return {
+      topSpeedKph: 0,
+      best0To100Sec: null,
+      bestFlowStreak: 0,
+      totalDistanceKm: 0,
+      bestCutUpScore: 0,
+      bestTimeAttackSecByRoute: {},
+    };
   }
 }
 
@@ -164,7 +216,29 @@ function savePersonalBests(bests: RidePersonalBests): void {
   try {
     window.localStorage.setItem(PERSONAL_BESTS_STORAGE_KEY, JSON.stringify(bests));
   } catch {
-    // Ignore storage quota / private mode failures
+    // Ignore storage quota failures
+  }
+}
+
+function loadGhostRun(rId: RoadRouteId): GhostFrame[] | null {
+  try {
+    const raw = window.localStorage.getItem(`${GHOST_RUN_STORAGE_PREFIX}${rId}`);
+    if (!raw) return null;
+    const arr = JSON.parse(raw) as unknown;
+    if (!Array.isArray(arr) || arr.length < 2) return null;
+    return arr as GhostFrame[];
+  } catch {
+    return null;
+  }
+}
+
+function saveGhostRun(rId: RoadRouteId, frames: GhostFrame[]): void {
+  try {
+    // Cap stored frames at ~450 samples (~45s at 10Hz) to stay compact in localStorage
+    const trimmed = frames.length > 450 ? frames.slice(frames.length - 450) : frames;
+    window.localStorage.setItem(`${GHOST_RUN_STORAGE_PREFIX}${rId}`, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage failures
   }
 }
 
@@ -748,6 +822,15 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
   const fsKeyStripRef = useRef<HTMLDivElement | null>(null);
   const fsKeyItemRefs = useRef<Record<string, HTMLSpanElement | null>>({});
 
+  // Game Loop HUD & Scorecard DOM refs (60fps zero React re-render)
+  const gameHudBoxRef = useRef<HTMLDivElement | null>(null);
+  const gamePrimaryMetricRef = useRef<HTMLDivElement | null>(null);
+  const gameSecondaryMetricRef = useRef<HTMLDivElement | null>(null);
+  const gameSubMetricRef = useRef<HTMLDivElement | null>(null);
+  const scorecardOverlayRef = useRef<HTMLDivElement | null>(null);
+  const scorecardTitleRef = useRef<HTMLDivElement | null>(null);
+  const scorecardStatsRef = useRef<HTMLDivElement | null>(null);
+
   const pbTopSpeedRef = useRef<HTMLSpanElement | null>(null);
   const pbZeroHundredRef = useRef<HTMLSpanElement | null>(null);
   const pbFlowRef = useRef<HTMLSpanElement | null>(null);
@@ -755,6 +838,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [fullscreenXrayPeek, setFullscreenXrayPeek] = useState<boolean>(false);
+  const [gameMode, setGameMode] = useState<GameLoopMode>('cut-up');
   const [atmosphere, setAtmosphere] = useState<WeatherPreset>(weather);
   const [trafficMode, setTrafficMode] = useState<TrafficMode>(() =>
     getDefaultTrafficModeForRoute(routeId),
@@ -762,11 +846,18 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
   const [bestsOpen, setBestsOpen] = useState<boolean>(false);
 
   const isFullscreenRef = useRef<boolean>(false);
+  const gameModeRef = useRef<GameLoopMode>('cut-up');
   const atmosphereRef = useRef<WeatherPreset>(weather);
   const trafficModeRef = useRef<TrafficMode>(getDefaultTrafficModeForRoute(routeId));
   const hornFlashTimerRef = useRef<number>(0);
   const hornAudioTriggerRef = useRef<(() => void) | null>(null);
+  const restartActionRef = useRef<(() => void) | null>(null);
   const personalBestsRef = useRef<RidePersonalBests>(loadPersonalBests());
+
+  useEffect(() => {
+    gameModeRef.current = gameMode;
+    restartActionRef.current?.();
+  }, [gameMode]);
 
   useEffect(() => {
     isFullscreenRef.current = isFullscreen;
@@ -795,7 +886,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       setIsFullscreen(true);
       if (!currentlyBrowserFs && document.documentElement.requestFullscreen) {
         void document.documentElement.requestFullscreen().catch(() => {
-          // Stay in pure fixed-viewport Game Mode even if browser blocks Fullscreen API
+          // Stay in pure fixed-viewport Game Mode
         });
       }
     } else {
@@ -832,6 +923,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const nextDefault = getDefaultTrafficModeForRoute(routeId);
     setTrafficMode(nextDefault);
     trafficModeRef.current = nextDefault;
+    restartActionRef.current?.();
   }, [routeId]);
 
   useEffect(() => {
@@ -841,6 +933,10 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
   const triggerHornPass = useCallback((): void => {
     hornFlashTimerRef.current = HORN_PASS_FLASH_SEC;
     hornAudioTriggerRef.current?.();
+  }, []);
+
+  const triggerQuickRestart = useCallback((): void => {
+    restartActionRef.current?.();
   }, []);
 
   useEffect(() => {
@@ -856,6 +952,9 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       if (e.code === 'KeyF') {
         e.preventDefault();
         toggleFullscreen();
+      } else if (e.code === 'KeyR') {
+        e.preventDefault();
+        triggerQuickRestart();
       } else if (e.code === 'Escape' && isFullscreenRef.current && !document.fullscreenElement) {
         setIsFullscreen(false);
       } else if (e.code === 'KeyX' && isFullscreenRef.current) {
@@ -866,7 +965,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [toggleFullscreen, triggerHornPass]);
+  }, [toggleFullscreen, triggerHornPass, triggerQuickRestart]);
 
   const orbitRef = useRef({
     azimuth: 0.72,
@@ -1181,6 +1280,25 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       gantryUnits.push(unit);
     }
 
+    // Time-Attack Finish Archway at 2,000m
+    const finishArchGroup = new THREE.Group();
+    finishArchGroup.rotation.order = 'YXZ';
+    const archMat = new THREE.MeshStandardMaterial({
+      color: 0x10b981,
+      emissive: 0x10b981,
+      emissiveIntensity: 2.2,
+      roughness: 0.25,
+    });
+    const archLeftP = new THREE.Mesh(new THREE.BoxGeometry(0.32, 6.2, 0.32), archMat);
+    archLeftP.position.set(-4.8, 3.1, 0);
+    const archRightP = new THREE.Mesh(new THREE.BoxGeometry(0.32, 6.2, 0.32), archMat);
+    archRightP.position.set(4.8, 3.1, 0);
+    const archBanner = new THREE.Mesh(new THREE.BoxGeometry(10.0, 0.85, 0.24), archMat);
+    archBanner.position.set(0, 5.9, 0);
+    finishArchGroup.add(archLeftP, archRightP, archBanner);
+    finishArchGroup.visible = false;
+    scene.add(finishArchGroup);
+
     const catEyeGeo = new THREE.BoxGeometry(0.16, 0.045, 0.26);
     const catEyeMat = new THREE.MeshStandardMaterial({
       color: 0xfef08a,
@@ -1262,6 +1380,28 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
     const bikePitchGroup = new THREE.Group();
     bikeLeanGroup.add(bikePitchGroup);
+
+    // Translucent Cyan Personal-Best Ghost Bike for Time Attack
+    const ghostRoot = new THREE.Group();
+    ghostRoot.rotation.order = 'YXZ';
+    ghostRoot.visible = false;
+    scene.add(ghostRoot);
+    const ghostMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.34,
+      wireframe: false,
+      depthWrite: false,
+    });
+    const ghostHull = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.72, 1.75), ghostMat);
+    ghostHull.position.set(0, 0.72, -0.65);
+    const ghostWheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.14, 12);
+    ghostWheelGeo.rotateZ(Math.PI / 2);
+    const ghostRearWheel = new THREE.Mesh(ghostWheelGeo, ghostMat);
+    ghostRearWheel.position.set(0, 0.32, 0);
+    const ghostFrontWheel = new THREE.Mesh(ghostWheelGeo, ghostMat);
+    ghostFrontWheel.position.set(0, 0.32, -1.36);
+    ghostRoot.add(ghostHull, ghostRearWheel, ghostFrontWheel);
 
     const headlightSpot = new THREE.SpotLight(0xeef6ff, 1.5, 110, Math.PI / 5.2, 0.45, 1.2);
     headlightSpot.position.set(0, 0.9, -1.25);
@@ -1810,6 +1950,46 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       outPose.pitch = pitch;
     };
 
+    // Pass 5: Cut-Up Score Attack & 2km Time Attack + Ghost Bike State
+    let cutUpScore = 0;
+    let cutUpCombo = 0;
+    let cutUpTimeLeftSec = CUT_UP_DURATION_SEC;
+    let cutUpScrapes = 0;
+    let cutUpFinished = false;
+
+    let timeAttackElapsedSec = 0;
+    let timeAttackFinished = false;
+    let recordingGhost: GhostFrame[] = [];
+    let ghostSampleAccumSec = 0;
+    let activeGhostRun: GhostFrame[] | null = loadGhostRun(configRef.current.routeId);
+    let lastGhostRoute: RoadRouteId = configRef.current.routeId;
+
+    const resetGameRun = (): void => {
+      const fresh = createInitialChassisState();
+      liveRefs.chassisRef.current = fresh;
+      liveRefs.speedMpsRef.current = 0;
+      liveRefs.lockedThrottleRef.current = 0;
+      trafficController.reset(trafficModeRef.current);
+
+      cutUpScore = 0;
+      cutUpCombo = 0;
+      cutUpTimeLeftSec = CUT_UP_DURATION_SEC;
+      cutUpScrapes = 0;
+      cutUpFinished = false;
+
+      timeAttackElapsedSec = 0;
+      timeAttackFinished = false;
+      recordingGhost = [];
+      ghostSampleAccumSec = 0;
+      activeGhostRun = loadGhostRun(configRef.current.routeId);
+
+      if (scorecardOverlayRef.current) {
+        scorecardOverlayRef.current.style.display = 'none';
+      }
+    };
+
+    restartActionRef.current = resetGameRun;
+
     const chasePos = new THREE.Vector3(0, 1.35, 2.35);
     let chaseVelX = 0;
     let chaseShiftKickZ = 0;
@@ -1852,6 +2032,12 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         manualInclinePct: manIncline,
       } = configRef.current;
 
+      if (lastGhostRoute !== rId) {
+        lastGhostRoute = rId;
+        activeGhostRun = loadGhostRun(rId);
+      }
+
+      const curGameMode = gameModeRef.current;
       const curWeather = atmosphereRef.current;
       const isSunset = curWeather === 'golden-dusk';
       const isMidnight = curWeather === 'night-touge';
@@ -1956,6 +2142,10 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       if (trafficOut.nearMissTriggered) {
         nearMissToastTimerSec = 1.25;
         roadAudio.triggerNearMissWhoosh(trafficOut.nearMissSide, trafficOut.nearMissRelSpeedKph);
+        if (curGameMode === 'cut-up' && !cutUpFinished) {
+          cutUpCombo += 1;
+          cutUpScore += Math.round(250 * Math.max(1, cutUpCombo));
+        }
       }
       nearMissToastTimerSec = Math.max(0, nearMissToastTimerSec - dt);
 
@@ -1972,6 +2162,13 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           ch.lateralOffsetM = nudged;
           ch.laneOffsetM = nudged;
         }
+        if (curGameMode === 'cut-up' && !cutUpFinished) {
+          cutUpCombo = 0;
+          cutUpScrapes += 1;
+          if (cutUpScrapes >= MAX_SCRAPES_CUT_UP) {
+            cutUpFinished = true;
+          }
+        }
       }
 
       const curSpeedMps = liveRefs.speedMpsRef.current;
@@ -1985,6 +2182,56 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const slipperActive = liveRefs.slipperActiveRef.current;
       const gttActive = liveRefs.gttActiveRef.current;
       const stallJolt = liveRefs.stallJoltActiveRef.current;
+
+      // Step Cut-Up Score Attack & 2km Time Attack + Ghost recording
+      const pb = personalBestsRef.current;
+      if (curGameMode === 'cut-up' && !cutUpFinished) {
+        if (ch.distanceM > 5 || curSpeedKph > 12) {
+          cutUpTimeLeftSec = Math.max(0, cutUpTimeLeftSec - dt);
+        }
+        if (curSpeedKph > 95) {
+          const speedPts = ((curSpeedKph - 95) * 4.5 + (trafficOut.inSlipstream ? 120 : 0) + (ch.frontWheelOffGround ? 90 : 0)) *
+            Math.max(1, 1 + cutUpCombo * 0.25) *
+            dt;
+          cutUpScore += speedPts;
+        }
+        const roundedScore = Math.round(cutUpScore);
+        if (roundedScore > pb.bestCutUpScore) {
+          pb.bestCutUpScore = roundedScore;
+          pbDirty = true;
+        }
+        if (cutUpTimeLeftSec <= 0) {
+          cutUpFinished = true;
+        }
+      } else if (curGameMode === 'time-attack' && !timeAttackFinished) {
+        if (ch.distanceM > 1 || curSpeedKph > 8) {
+          timeAttackElapsedSec += dt;
+          ghostSampleAccumSec += dt;
+          if (ghostSampleAccumSec >= 0.1) {
+            ghostSampleAccumSec = 0;
+            recordingGhost.push({
+              d: ch.distanceM,
+              lat: lateralOffsetM,
+              lean: ch.leanAngleDeg,
+              pitch: ch.pitchAngleDeg,
+              t: Number(timeAttackElapsedSec.toFixed(2)),
+            });
+          }
+        }
+        if (ch.distanceM >= TIME_ATTACK_TARGET_M) {
+          timeAttackFinished = true;
+          const finalSec = Number(timeAttackElapsedSec.toFixed(2));
+          const prevBest = pb.bestTimeAttackSecByRoute[rId];
+          if (prevBest === undefined || finalSec < prevBest) {
+            pb.bestTimeAttackSecByRoute[rId] = finalSec;
+            pbDirty = true;
+            if (recordingGhost.length >= 2) {
+              saveGhostRun(rId, recordingGhost);
+              activeGhostRun = recordingGhost.slice();
+            }
+          }
+        }
+      }
 
       const wetGripScrubWarning =
         isMonsoon && Math.abs(ch.leanAngleDeg) > 40 && curThrottle > 0.72 && curSpeedKph > 45;
@@ -2010,7 +2257,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         monsoonRainActive: isMonsoon,
       });
 
-      const pb = personalBestsRef.current;
       if (curSpeedKph > pb.topSpeedKph) {
         pb.topSpeedKph = curSpeedKph;
         pbDirty = true;
@@ -2268,6 +2514,44 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           spYaw[i] = syaw;
           spPitch[i] = pitchR;
         }
+      }
+
+      // 2km Time Attack Finish Archway placement
+      const relFinishM = TIME_ATTACK_TARGET_M - ch.distanceM;
+      if (curGameMode === 'time-attack' && relFinishM > -20 && relFinishM < 215) {
+        finishArchGroup.visible = true;
+        sampleSplineAtRelDist(relFinishM, 0, vehPosScratch, poseScratch);
+        finishArchGroup.position.copy(vehPosScratch);
+        finishArchGroup.rotation.set(poseScratch.pitch, -poseScratch.yaw, 0);
+      } else {
+        finishArchGroup.visible = false;
+      }
+
+      // Personal-Best 3D Ghost Bike placement in Time Attack
+      if (curGameMode === 'time-attack' && activeGhostRun && activeGhostRun.length > 0 && cam !== 'pov') {
+        let matchedFrame = activeGhostRun[0];
+        for (let gf = 0; gf < activeGhostRun.length; gf++) {
+          if (activeGhostRun[gf].t <= timeAttackElapsedSec) {
+            matchedFrame = activeGhostRun[gf];
+          } else {
+            break;
+          }
+        }
+        const ghostRelD = matchedFrame.d - ch.distanceM;
+        if (Math.abs(ghostRelD) < 120) {
+          ghostRoot.visible = true;
+          sampleSplineAtRelDist(ghostRelD, matchedFrame.lat, vehPosScratch, poseScratch);
+          ghostRoot.position.copy(vehPosScratch);
+          ghostRoot.rotation.set(
+            poseScratch.pitch + (matchedFrame.pitch * Math.PI) / 180,
+            -poseScratch.yaw,
+            (-matchedFrame.lean * Math.PI) / 180,
+          );
+        } else {
+          ghostRoot.visible = false;
+        }
+      } else {
+        ghostRoot.visible = false;
       }
 
       const firstGantryD =
@@ -2847,6 +3131,48 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         }
       }
 
+      // Pass 5: Game Loop HUD + End-of-Run Scorecard (Zero React re-renders)
+      if (gameHudBoxRef.current && gamePrimaryMetricRef.current && gameSecondaryMetricRef.current && gameSubMetricRef.current) {
+        if (curGameMode === 'cut-up') {
+          gameHudBoxRef.current.style.display = 'flex';
+          gamePrimaryMetricRef.current.textContent = `${Math.round(cutUpScore).toLocaleString()} PTS`;
+          gameSecondaryMetricRef.current.textContent = `${cutUpTimeLeftSec.toFixed(1)}s · ${cutUpScrapes}/${MAX_SCRAPES_CUT_UP} SCRAPES`;
+          gameSubMetricRef.current.textContent =
+            cutUpCombo > 0
+              ? `COMBO x${cutUpCombo} · BEST ${pb.bestCutUpScore.toLocaleString()}`
+              : `100+ KM/H + NEAR-MISSES · BEST ${pb.bestCutUpScore.toLocaleString()}`;
+        } else if (curGameMode === 'time-attack') {
+          gameHudBoxRef.current.style.display = 'flex';
+          const remM = Math.max(0, Math.round(TIME_ATTACK_TARGET_M - ch.distanceM));
+          const routeBest = pb.bestTimeAttackSecByRoute[rId];
+          gamePrimaryMetricRef.current.textContent = `${timeAttackElapsedSec.toFixed(2)}s`;
+          gameSecondaryMetricRef.current.textContent = `${remM}m LEFT`;
+          gameSubMetricRef.current.textContent =
+            routeBest !== undefined
+              ? `ROUTE BEST ${routeBest.toFixed(2)}s (★${computeStarsForTimeAttack(routeBest)})`
+              : '3★ ≤ 48s · 2★ ≤ 64s · 1★ FINISH';
+        } else {
+          gameHudBoxRef.current.style.display = 'none';
+        }
+      }
+
+      if (scorecardOverlayRef.current && scorecardTitleRef.current && scorecardStatsRef.current) {
+        if (curGameMode === 'cut-up' && cutUpFinished) {
+          scorecardOverlayRef.current.style.display = 'flex';
+          scorecardTitleRef.current.textContent =
+            cutUpScrapes >= MAX_SCRAPES_CUT_UP ? 'CUT-UP WIPED OUT' : 'TIME UP — CUT-UP RUN COMPLETE';
+          scorecardStatsRef.current.textContent = `SCORE ${Math.round(cutUpScore).toLocaleString()} · BEST ${pb.bestCutUpScore.toLocaleString()} · TOP ${Math.round(pb.topSpeedKph)} KM/H`;
+        } else if (curGameMode === 'time-attack' && timeAttackFinished) {
+          const stars = computeStarsForTimeAttack(timeAttackElapsedSec);
+          const starStr = '★'.repeat(stars) + '☆'.repeat(3 - stars);
+          scorecardOverlayRef.current.style.display = 'flex';
+          scorecardTitleRef.current.textContent = `2KM FINISH — ${starStr}`;
+          scorecardStatsRef.current.textContent = `TIME ${timeAttackElapsedSec.toFixed(2)}s · BEST ${(pb.bestTimeAttackSecByRoute[rId] ?? timeAttackElapsedSec).toFixed(2)}s`;
+        } else {
+          scorecardOverlayRef.current.style.display = 'none';
+        }
+      }
+
       if (isFullscreenRef.current) {
         const maxDisplayRpm = Math.max(p.revLimiter.hardCutRpm, p.redlineRpm);
         const rpmFillPct = Math.max(0, Math.min(100, (curRpm / maxDisplayRpm) * 100));
@@ -3009,6 +3335,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       savePersonalBests(personalBestsRef.current);
       setEnvironmentalAcousticsState({ slapbackMix: 0, slapbackPan: 0, monsoonRainActive: false });
       hornAudioTriggerRef.current = null;
+      restartActionRef.current = null;
       domEl.removeEventListener('pointerdown', onPointerDown);
       domEl.removeEventListener('pointermove', onPointerMove);
       domEl.removeEventListener('pointerup', onPointerUp);
@@ -3055,8 +3382,15 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       gantryBoardGeo.dispose();
       gantryMetalMat.dispose();
       gantryBoardMat.dispose();
+      archLeftP.geometry.dispose();
+      archRightP.geometry.dispose();
+      archBanner.geometry.dispose();
+      archMat.dispose();
       catEyeGeo.dispose();
       catEyeMat.dispose();
+      ghostHull.geometry.dispose();
+      ghostWheelGeo.dispose();
+      ghostMat.dispose();
 
       lampPoleGeo.dispose();
       lampArmGeo.dispose();
@@ -3117,6 +3451,161 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     <div className={`webgl-viewport-host ${isFullscreen ? 'is-fullscreen' : ''}`}>
       <div ref={containerRef} className="webgl-canvas-mount" />
       <canvas ref={speedFxCanvasRef} className="speed-lines-overlay" />
+
+      {/* Top-Left Game Mode Switcher + Live Cut-Up / Time-Attack Telemetry */}
+      <div
+        style={{
+          position: 'absolute',
+          top: '10px',
+          left: '12px',
+          zIndex: 55,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          gap: '5px',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        }}
+      >
+        <div
+          role="group"
+          aria-label="Game Loop Mode"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '2px',
+            padding: '2px',
+            borderRadius: '7px',
+            background: 'rgba(9, 13, 20, 0.9)',
+            border: '1px solid rgba(148, 163, 184, 0.32)',
+          }}
+        >
+          {GAME_MODE_OPTIONS.map((opt) => {
+            const active = gameMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setGameMode(opt.id)}
+                style={{
+                  border: 'none',
+                  borderRadius: '5px',
+                  padding: '3px 7px',
+                  fontSize: '10px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  background: active ? '#10b981' : 'transparent',
+                  color: active ? '#04140d' : '#cbd5e1',
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={triggerQuickRestart}
+            title="Instant Run Restart [R]"
+            style={{
+              border: 'none',
+              borderRadius: '5px',
+              padding: '3px 7px',
+              fontSize: '10px',
+              fontWeight: 800,
+              cursor: 'pointer',
+              background: 'rgba(245, 158, 11, 0.2)',
+              color: '#fde68a',
+            }}
+          >
+            [R] Restart
+          </button>
+        </div>
+
+        <div
+          ref={gameHudBoxRef}
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '2px',
+            padding: '7px 11px',
+            borderRadius: '8px',
+            background: 'rgba(7, 11, 18, 0.88)',
+            border: '1px solid rgba(16, 185, 129, 0.45)',
+            pointerEvents: 'none',
+          }}
+        >
+          <div
+            ref={gamePrimaryMetricRef}
+            style={{ fontSize: '17px', fontWeight: 900, color: '#f8fafc', letterSpacing: '0.02em' }}
+          >
+            0 PTS
+          </div>
+          <div
+            ref={gameSecondaryMetricRef}
+            style={{ fontSize: '11px', fontWeight: 800, color: '#fde68a' }}
+          >
+            120.0s · 0/3 SCRAPES
+          </div>
+          <div
+            ref={gameSubMetricRef}
+            style={{ fontSize: '9.5px', fontWeight: 700, color: '#94a3b8' }}
+          >
+            100+ KM/H + NEAR-MISSES
+          </div>
+        </div>
+      </div>
+
+      {/* End-of-Run Scorecard Card */}
+      <div
+        ref={scorecardOverlayRef}
+        style={{
+          display: 'none',
+          position: 'fixed',
+          left: '50%',
+          top: '50%',
+          transform: 'translate(-50%, -50%)',
+          zIndex: 70,
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: '10px',
+          padding: '18px 24px',
+          borderRadius: '12px',
+          background: 'rgba(8, 12, 20, 0.95)',
+          border: '1.5px solid #10b981',
+          boxShadow: '0 20px 50px rgba(0, 0, 0, 0.78)',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          textAlign: 'center',
+        }}
+      >
+        <div
+          ref={scorecardTitleRef}
+          style={{ fontSize: '16px', fontWeight: 900, color: '#6ee7b7', letterSpacing: '0.05em' }}
+        >
+          RUN COMPLETE
+        </div>
+        <div
+          ref={scorecardStatsRef}
+          style={{ fontSize: '11.5px', fontWeight: 700, color: '#e2e8f0' }}
+        >
+          SCORE 0
+        </div>
+        <button
+          type="button"
+          onClick={triggerQuickRestart}
+          style={{
+            marginTop: '4px',
+            borderRadius: '8px',
+            padding: '7px 16px',
+            fontSize: '11.5px',
+            fontWeight: 900,
+            cursor: 'pointer',
+            background: '#10b981',
+            border: 'none',
+            color: '#03150e',
+          }}
+        >
+          RUN AGAIN [R]
+        </button>
+      </div>
 
       {!isFullscreen && (
         <>

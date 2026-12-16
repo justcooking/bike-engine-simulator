@@ -30,6 +30,8 @@ import { buildStylizedBikeMesh } from '../../graphics/bikeModelBuilder';
 import type { BuiltBikeRig } from '../../graphics/bikeModelBuilder';
 import { createDynamicTrackSystem } from '../../graphics/trackBuilder';
 import type { WeatherPreset } from '../../graphics/trackBuilder';
+import { buildTrafficVehicleMesh } from '../../graphics/trafficVehicleBuilder';
+import type { TrafficMeshSlot } from '../../graphics/trafficVehicleBuilder';
 import type { ExhaustFlameState } from '../EngineCadCanvas';
 import './roadViewport.css';
 
@@ -218,82 +220,6 @@ function createContactShadowTexture(): THREE.CanvasTexture {
     ctx.fillRect(0, 0, 128, 128);
   }
   const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createBusDestinationTexture(livery: TrafficLiveryVariant): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 48;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#090d14';
-    ctx.fillRect(0, 0, 256, 48);
-    ctx.strokeStyle = '#f59e0b';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(2, 2, 252, 44);
-
-    ctx.fillStyle = livery === 0 ? '#fbbf24' : '#34d399';
-    ctx.font = '800 17px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(
-      livery === 0 ? 'KOZHIKODE · KALPETTA' : 'KANNUR · THALASSERY',
-      128,
-      25,
-    );
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createLicensePlateTexture(isCommercial: boolean): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 36;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = isCommercial ? '#facc15' : '#f8fafc';
-    ctx.fillRect(0, 0, 128, 36);
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(2, 2, 124, 32);
-    ctx.fillStyle = '#090d16';
-    ctx.font = '800 15px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(isCommercial ? 'KL 11 AB 4821' : 'KL 18 M 7094', 64, 19);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createHazardStripeTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 32;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(0, 0, 128, 32);
-    ctx.fillStyle = '#dc2626';
-    for (let x = -32; x < 160; x += 32) {
-      ctx.beginPath();
-      ctx.moveTo(x, 32);
-      ctx.lineTo(x + 16, 32);
-      ctx.lineTo(x + 32, 0);
-      ctx.lineTo(x + 16, 0);
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
@@ -673,474 +599,6 @@ function createRoadEffectsAudio(): RoadEffectsAudio {
       curbCarrierOsc = null;
       curbLfoOsc = null;
       started = false;
-    },
-  };
-}
-
-interface TrafficMeshSlot {
-  root: THREE.Group;
-  archetype: TrafficArchetype;
-  livery: TrafficLiveryVariant;
-  wheels: THREE.Mesh[];
-  tailLightMat: THREE.MeshStandardMaterial;
-  headlightMat: THREE.MeshStandardMaterial;
-  leftBlinkerMat: THREE.MeshStandardMaterial;
-  rightBlinkerMat: THREE.MeshStandardMaterial;
-  bumperReflectMat: THREE.MeshStandardMaterial;
-  tailTrailLeft: THREE.Mesh;
-  tailTrailRight: THREE.Mesh;
-  tailTrailMat: THREE.MeshBasicMaterial;
-  wetShimmerMesh: THREE.Mesh;
-  wetShimmerMat: THREE.MeshBasicMaterial;
-  vortexLeft: THREE.Mesh | null;
-  vortexRight: THREE.Mesh | null;
-  vortexMat: THREE.MeshBasicMaterial | null;
-  dispose: () => void;
-}
-
-function buildTrafficVehicleMesh(
-  archetype: TrafficArchetype,
-  livery: TrafficLiveryVariant,
-  contactShadowTex: THREE.CanvasTexture,
-): TrafficMeshSlot {
-  const root = new THREE.Group();
-  const geos: THREE.BufferGeometry[] = [];
-  const mats: THREE.Material[] = [];
-  const texs: THREE.Texture[] = [];
-  const wheels: THREE.Mesh[] = [];
-
-  const trackG = <T extends THREE.BufferGeometry>(g: T): T => {
-    geos.push(g);
-    return g;
-  };
-  const trackM = <T extends THREE.Material>(m: T): T => {
-    mats.push(m);
-    return m;
-  };
-  const trackT = <T extends THREE.Texture>(t: T): T => {
-    texs.push(t);
-    return t;
-  };
-
-  const makePaintMat = (hex: number): THREE.MeshPhysicalMaterial =>
-    trackM(
-      new THREE.MeshPhysicalMaterial({
-        color: hex,
-        roughness: 0.24,
-        metalness: 0.28,
-        clearcoat: 0.92,
-        clearcoatRoughness: 0.1,
-        envMapIntensity: 1.35,
-      }),
-    );
-
-  const makeMatteMat = (hex: number, roughness = 0.78): THREE.MeshStandardMaterial =>
-    trackM(
-      new THREE.MeshStandardMaterial({
-        color: hex,
-        roughness,
-        metalness: 0.14,
-        envMapIntensity: 0.85,
-      }),
-    );
-
-  const glassMat = trackM(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x0a1019,
-      roughness: 0.08,
-      metalness: 0.85,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-      envMapIntensity: 1.8,
-    }),
-  );
-
-  const warmCabinGlassMat = trackM(
-    new THREE.MeshPhysicalMaterial({
-      color: 0x161412,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 0.24,
-      roughness: 0.1,
-      metalness: 0.78,
-      clearcoat: 1.0,
-      envMapIntensity: 1.65,
-    }),
-  );
-
-  const chromeMat = trackM(
-    new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      metalness: 0.96,
-      roughness: 0.12,
-      envMapIntensity: 1.7,
-    }),
-  );
-
-  const tireMat = makeMatteMat(0x14171f, 0.86);
-  const wheelArchMat = makeMatteMat(0x0b0e14, 0.92);
-  const bumperMat = makeMatteMat(0x1c222d, 0.65);
-
-  const bumperReflectMat = trackM(
-    new THREE.MeshStandardMaterial({
-      color: 0x263042,
-      emissive: 0xe0f2fe,
-      emissiveIntensity: 0,
-      roughness: 0.24,
-      metalness: 0.78,
-      envMapIntensity: 1.4,
-    }),
-  );
-
-  const tailLightMat = trackM(
-    new THREE.MeshStandardMaterial({
-      color: 0xef4444,
-      emissive: 0xef4444,
-      emissiveIntensity: 1.9,
-      roughness: 0.18,
-    }),
-  );
-  const headlightMat = trackM(
-    new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      emissive: 0xe2e8f0,
-      emissiveIntensity: 1.5,
-      roughness: 0.14,
-    }),
-  );
-  const leftBlinkerMat = trackM(
-    new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 0.15,
-      roughness: 0.22,
-    }),
-  );
-  const rightBlinkerMat = trackM(
-    new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 0.15,
-      roughness: 0.22,
-    }),
-  );
-
-  const addPart = (
-    w: number,
-    h: number,
-    l: number,
-    x: number,
-    y: number,
-    z: number,
-    mat: THREE.Material,
-    rx = 0,
-  ): THREE.Mesh => {
-    const mesh = new THREE.Mesh(trackG(new THREE.BoxGeometry(w, h, l)), mat);
-    mesh.position.set(x, y, z);
-    mesh.rotation.x = rx;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    root.add(mesh);
-    return mesh;
-  };
-
-  let widthM = 1.75;
-  let lengthM = 3.9;
-  let lightY = 0.66;
-  let vortexLeft: THREE.Mesh | null = null;
-  let vortexRight: THREE.Mesh | null = null;
-  let vortexMat: THREE.MeshBasicMaterial | null = null;
-
-  if (archetype === 'hatchback') {
-    widthM = 1.75;
-    lengthM = 3.9;
-    lightY = 0.64;
-    const bodyMat = makePaintMat(livery === 0 ? 0xe2e8f0 : 0x0284c7);
-
-    addPart(1.72, 0.44, 3.82, 0, 0.48, 0, bodyMat);
-    addPart(1.66, 0.14, 1.05, 0, 0.72, -1.26, bodyMat, 0.14);
-    addPart(1.74, 0.22, 0.22, 0, 0.36, -1.86, bumperMat);
-    addPart(1.74, 0.22, 0.22, 0, 0.36, 1.86, bumperReflectMat);
-    addPart(1.44, 0.46, 1.82, 0, 0.92, 0.22, bodyMat);
-    addPart(1.42, 0.06, 1.76, 0, 1.16, 0.24, bodyMat);
-    addPart(1.38, 0.46, 0.06, 0, 0.93, -0.78, glassMat, -0.58);
-    addPart(1.36, 0.44, 0.06, 0, 0.94, 1.22, glassMat, 0.48);
-    addPart(1.46, 0.34, 1.56, 0, 0.94, 0.22, glassMat);
-    addPart(0.16, 0.1, 0.12, -0.88, 0.78, -0.68, bodyMat);
-    addPart(0.16, 0.1, 0.12, 0.88, 0.78, -0.68, bodyMat);
-  } else if (archetype === 'suv') {
-    widthM = 1.95;
-    lengthM = 4.6;
-    lightY = 0.82;
-    const bodyMat = makePaintMat(livery === 0 ? 0x27303f : 0xb45309);
-
-    addPart(1.92, 0.56, 4.52, 0, 0.58, 0, bodyMat);
-    addPart(1.86, 0.16, 1.28, 0, 0.88, -1.52, bodyMat, 0.08);
-    addPart(1.94, 0.24, 0.24, 0, 0.4, -2.2, bumperMat);
-    addPart(1.94, 0.24, 0.24, 0, 0.4, 2.2, bumperReflectMat);
-    addPart(1.1, 0.12, 0.1, 0, 0.34, -2.28, chromeMat);
-    addPart(1.68, 0.56, 2.55, 0, 1.14, 0.32, bodyMat);
-    addPart(0.05, 0.06, 2.2, -0.72, 1.45, 0.35, chromeMat);
-    addPart(0.05, 0.06, 2.2, 0.72, 1.45, 0.35, chromeMat);
-    addPart(1.62, 0.54, 0.06, 0, 1.13, -1.04, glassMat, -0.46);
-    addPart(1.6, 0.48, 0.06, 0, 1.15, 1.66, glassMat, 0.34);
-    addPart(1.7, 0.42, 2.28, 0, 1.15, 0.32, glassMat);
-    addPart(0.18, 0.12, 0.14, -1.0, 0.96, -0.92, bodyMat);
-    addPart(0.18, 0.12, 0.14, 1.0, 0.96, -0.92, bodyMat);
-  } else if (archetype === 'bus') {
-    widthM = 2.45;
-    lengthM = 10.2;
-    lightY = 0.86;
-    const lowerMat = makePaintMat(livery === 0 ? 0xb91c1c : 0x0f766e);
-    const upperMat = makePaintMat(livery === 0 ? 0xfef3c7 : 0xf8fafc);
-    const accentBandMat = makePaintMat(livery === 0 ? 0xf59e0b : 0xd97706);
-
-    addPart(2.42, 1.08, 10.1, 0, 0.88, 0, lowerMat);
-    addPart(2.44, 0.14, 10.12, 0, 1.46, 0, accentBandMat);
-    addPart(2.38, 1.32, 10.02, 0, 2.18, 0, upperMat);
-
-    const roofCrownGeo = trackG(
-      new THREE.CylinderGeometry(1.18, 1.18, 9.96, 16, 1, false, 0, Math.PI),
-    );
-    roofCrownGeo.rotateZ(Math.PI / 2);
-    roofCrownGeo.rotateY(Math.PI / 2);
-    roofCrownGeo.scale(1.0, 0.22, 1.0);
-    const roofCrown = new THREE.Mesh(roofCrownGeo, upperMat);
-    roofCrown.position.set(0, 2.84, 0);
-    root.add(roofCrown);
-
-    addPart(2.24, 1.05, 0.08, 0, 2.12, -5.02, glassMat, -0.08);
-    addPart(2.14, 0.88, 0.08, 0, 2.2, 5.02, glassMat, 0.06);
-
-    for (let p = 0; p < 6; p++) {
-      const wz = -3.45 + p * 1.38;
-      addPart(2.41, 0.78, 1.08, 0, 2.18, wz, warmCabinGlassMat);
-    }
-
-    const destTex = trackT(createBusDestinationTexture(livery));
-    const destMat = trackM(
-      new THREE.MeshStandardMaterial({
-        map: destTex,
-        emissive: 0xffffff,
-        emissiveMap: destTex,
-        emissiveIntensity: 1.35,
-        roughness: 0.2,
-      }),
-    );
-    const destGeo = trackG(new THREE.BoxGeometry(1.68, 0.28, 0.08));
-    const destFront = new THREE.Mesh(destGeo, destMat);
-    destFront.position.set(0, 2.76, -5.04);
-    const destRear = new THREE.Mesh(destGeo, destMat);
-    destRear.position.set(0, 2.76, 5.04);
-    root.add(destFront, destRear);
-
-    for (let g = 0; g < 4; g++) {
-      addPart(1.36, 0.04, 0.06, 0, 0.56 + g * 0.11, -5.08, chromeMat);
-    }
-    addPart(2.46, 0.26, 0.24, 0, 0.36, -5.08, bumperMat);
-    addPart(2.46, 0.26, 0.24, 0, 0.36, 5.08, bumperReflectMat);
-    addPart(0.14, 0.34, 0.18, -1.32, 2.15, -4.85, bumperMat);
-    addPart(0.14, 0.34, 0.18, 1.32, 2.15, -4.85, bumperMat);
-  } else {
-    widthM = 2.4;
-    lengthM = 8.5;
-    lightY = 0.8;
-    const cabMat = makePaintMat(livery === 0 ? 0xd97706 : 0xb91c1c);
-    const cargoMat = makeMatteMat(livery === 0 ? 0x475569 : 0x3f6212, 0.72);
-    const hazardTex = trackT(createHazardStripeTexture());
-    const hazardMat = trackM(
-      new THREE.MeshStandardMaterial({
-        map: hazardTex,
-        emissive: 0xfacc15,
-        emissiveIntensity: 0.25,
-        roughness: 0.4,
-      }),
-    );
-
-    addPart(1.85, 0.24, 8.3, 0, 0.54, 0, bumperMat);
-    addPart(0.45, 0.42, 1.15, -0.96, 0.56, -0.9, chromeMat);
-
-    addPart(2.28, 1.72, 2.08, 0, 1.36, -3.14, cabMat);
-    addPart(2.12, 0.68, 0.08, 0, 1.74, -4.19, glassMat, -0.12);
-    addPart(2.3, 0.56, 0.95, 0, 1.74, -3.15, glassMat);
-    addPart(2.34, 0.26, 0.24, 0, 0.42, -4.2, bumperMat);
-    for (let g = 0; g < 3; g++) {
-      addPart(1.32, 0.05, 0.06, 0, 0.78 + g * 0.12, -4.2, chromeMat);
-    }
-    for (const mx of [-0.75, 0, 0.75]) {
-      addPart(0.14, 0.08, 0.12, mx, 2.26, -4.02, rightBlinkerMat);
-    }
-
-    addPart(2.38, 2.24, 6.08, 0, 1.78, 1.12, cargoMat);
-    for (let r = 0; r < 7; r++) {
-      addPart(2.43, 2.26, 0.12, 0, 1.78, -1.65 + r * 0.92, bumperMat);
-    }
-    addPart(2.34, 0.22, 0.08, 0, 0.72, 4.18, hazardMat);
-    addPart(2.36, 0.24, 0.22, 0, 0.44, 4.2, bumperReflectMat);
-  }
-
-  const plateTex = trackT(createLicensePlateTexture(archetype === 'bus' || archetype === 'lorry'));
-  const plateMat = trackM(
-    new THREE.MeshStandardMaterial({
-      map: plateTex,
-      roughness: 0.35,
-      metalness: 0.2,
-    }),
-  );
-  const halfL = lengthM * 0.5;
-  const plateGeo = trackG(new THREE.BoxGeometry(0.56, 0.15, 0.04));
-  const frontPlate = new THREE.Mesh(plateGeo, plateMat);
-  frontPlate.position.set(0, 0.42, -halfL - 0.03);
-  const rearPlate = new THREE.Mesh(plateGeo, plateMat);
-  rearPlate.position.set(0, 0.44, halfL + 0.03);
-  root.add(frontPlate, rearPlate);
-
-  const aoGeo = trackG(new THREE.PlaneGeometry(widthM * 1.28, lengthM * 1.14));
-  aoGeo.rotateX(-Math.PI / 2);
-  const aoMat = trackM(
-    new THREE.MeshBasicMaterial({
-      map: contactShadowTex,
-      transparent: true,
-      opacity: 0.92,
-      depthWrite: false,
-    }),
-  );
-  const aoPlane = new THREE.Mesh(aoGeo, aoMat);
-  aoPlane.position.set(0, 0.015, 0);
-  root.add(aoPlane);
-
-  const wheelRadius = archetype === 'bus' || archetype === 'lorry' ? 0.44 : 0.34;
-  const wheelGeo = trackG(new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.24, 16));
-  wheelGeo.rotateZ(Math.PI / 2);
-  const hubGeo = trackG(new THREE.CylinderGeometry(wheelRadius * 0.56, wheelRadius * 0.56, 0.25, 10));
-  hubGeo.rotateZ(Math.PI / 2);
-  const archGeo = trackG(
-    new THREE.CylinderGeometry(wheelRadius + 0.07, wheelRadius + 0.07, 0.28, 14, 1, false, 0, Math.PI),
-  );
-  archGeo.rotateZ(Math.PI / 2);
-  archGeo.rotateY(Math.PI / 2);
-
-  const wheelZs =
-    archetype === 'bus' || archetype === 'lorry'
-      ? [-lengthM * 0.34, lengthM * 0.2, lengthM * 0.36]
-      : [-lengthM * 0.3, lengthM * 0.3];
-
-  for (const wz of wheelZs) {
-    for (const side of [-1, 1] as const) {
-      const wx = side * (widthM * 0.46);
-      const arch = new THREE.Mesh(archGeo, wheelArchMat);
-      arch.position.set(wx, wheelRadius, wz);
-      root.add(arch);
-
-      const wMesh = new THREE.Mesh(wheelGeo, tireMat);
-      wMesh.position.set(wx, wheelRadius, wz);
-      const hub = new THREE.Mesh(hubGeo, chromeMat);
-      wMesh.add(hub);
-      root.add(wMesh);
-      wheels.push(wMesh);
-    }
-  }
-
-  const tailGeo = trackG(new THREE.BoxGeometry(archetype === 'bus' ? 0.56 : 0.38, 0.14, 0.08));
-  const headGeo = trackG(new THREE.BoxGeometry(0.4, 0.16, 0.08));
-  const blinkGeo = trackG(new THREE.BoxGeometry(0.16, 0.14, 0.09));
-
-  const lampX = widthM * 0.36;
-  for (const side of [-1, 1] as const) {
-    const tail = new THREE.Mesh(tailGeo, tailLightMat);
-    tail.position.set(side * lampX, lightY, halfL + 0.02);
-    const head = new THREE.Mesh(headGeo, headlightMat);
-    head.position.set(side * lampX, lightY, -halfL - 0.02);
-
-    const bMat = side === -1 ? leftBlinkerMat : rightBlinkerMat;
-    const blinkRear = new THREE.Mesh(blinkGeo, bMat);
-    blinkRear.position.set(side * (widthM * 0.46), lightY, halfL + 0.03);
-    const blinkFront = new THREE.Mesh(blinkGeo, bMat);
-    blinkFront.position.set(side * (widthM * 0.46), lightY, -halfL - 0.03);
-    root.add(tail, head, blinkRear, blinkFront);
-  }
-
-  const tailTrailMat = trackM(
-    new THREE.MeshBasicMaterial({
-      color: 0xef4444,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  const trailGeo = trackG(new THREE.PlaneGeometry(0.18, 3.8));
-  trailGeo.rotateX(-Math.PI / 2);
-  const tailTrailLeft = new THREE.Mesh(trailGeo, tailTrailMat);
-  tailTrailLeft.position.set(-lampX, lightY, halfL + 1.95);
-  tailTrailLeft.visible = false;
-  const tailTrailRight = new THREE.Mesh(trailGeo, tailTrailMat);
-  tailTrailRight.position.set(lampX, lightY, halfL + 1.95);
-  tailTrailRight.visible = false;
-  root.add(tailTrailLeft, tailTrailRight);
-
-  const wetShimmerMat = trackM(
-    new THREE.MeshBasicMaterial({
-      color: 0xef4444,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  const shimmerGeo = trackG(new THREE.PlaneGeometry(widthM * 0.92, 6.2));
-  shimmerGeo.rotateX(-Math.PI / 2);
-  const wetShimmerMesh = new THREE.Mesh(shimmerGeo, wetShimmerMat);
-  wetShimmerMesh.position.set(0, 0.028, halfL + 3.1);
-  wetShimmerMesh.visible = false;
-  root.add(wetShimmerMesh);
-
-  if (archetype === 'bus' || archetype === 'lorry' || archetype === 'suv') {
-    vortexMat = trackM(
-      new THREE.MeshBasicMaterial({
-        color: 0xe2e8f0,
-        transparent: true,
-        opacity: 0,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
-    const vGeo = trackG(new THREE.PlaneGeometry(0.16, 9.5));
-    vGeo.rotateX(-Math.PI / 2);
-    vortexLeft = new THREE.Mesh(vGeo, vortexMat);
-    vortexLeft.position.set(-widthM * 0.48, archetype === 'suv' ? 1.25 : 2.35, halfL + 4.8);
-    vortexLeft.visible = false;
-    vortexRight = new THREE.Mesh(vGeo, vortexMat);
-    vortexRight.position.set(widthM * 0.48, archetype === 'suv' ? 1.25 : 2.35, halfL + 4.8);
-    vortexRight.visible = false;
-    root.add(vortexLeft, vortexRight);
-  }
-
-  root.rotation.order = 'YXZ';
-
-  return {
-    root,
-    archetype,
-    livery,
-    wheels,
-    tailLightMat,
-    headlightMat,
-    leftBlinkerMat,
-    rightBlinkerMat,
-    bumperReflectMat,
-    tailTrailLeft,
-    tailTrailRight,
-    tailTrailMat,
-    wetShimmerMesh,
-    wetShimmerMat,
-    vortexLeft,
-    vortexRight,
-    vortexMat,
-    dispose: () => {
-      geos.forEach((g) => g.dispose());
-      mats.forEach((m) => m.dispose());
-      texs.forEach((t) => t.dispose());
     },
   };
 }
@@ -2124,7 +1582,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     }
     povCockpitGroup.add(z900Housing);
 
-    // 8. Highway Traffic Pool & Multi-Part Realistic Kerala Vehicle Pool (14 slots)
+    // 8. Highway Traffic Pool & Smooth Extruded Kerala Vehicle Pool (14 slots)
     const trafficController = createTrafficPoolController();
     const trafficGroup = new THREE.Group();
     scene.add(trafficGroup);
@@ -2229,7 +1687,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       roadAudio.triggerMotorcycleHorn();
     };
 
-    // 13. Native Three.js HDR Bloom + ACES OutputPass Pipeline with explicit RGBA HalfFloat RenderTarget
+    // 13. Native Three.js HDR Bloom + ACES OutputPass Pipeline
     const rtWidth = Math.max(1, Math.floor(width * maxDpr));
     const rtHeight = Math.max(1, Math.floor(height * maxDpr));
     const composerRenderTarget = new THREE.WebGLRenderTarget(rtWidth, rtHeight, {
@@ -2244,9 +1702,9 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const renderPass = new RenderPass(scene, camera);
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.42, // strength
-      0.55, // radius
-      0.86, // threshold
+      0.42,
+      0.55,
+      0.86,
     );
     const outputPass = new OutputPass();
 
@@ -2321,7 +1779,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       speedFxCanvasRef.current.height = height;
     }
 
-    // Spline arrays storing exact world position, heading yaw, and slope pitch along the track
     const SPLINE_SAMPLES = 78;
     const SPLINE_STEP_M = 3.2;
     const SPLINE_BEHIND = 9;
@@ -2767,7 +2224,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
       track.update(ch.distanceM, rId, manIncline, tSec, curWeather);
 
-      // Integrate local road spline & exact slope pitch tangent at every node
       spX[SPLINE_BEHIND] = 0;
       spY[SPLINE_BEHIND] = 0;
       spZ[SPLINE_BEHIND] = 0;
@@ -3050,7 +2506,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         });
       }
 
-      // Pass 1 + Pass 2: Slope-aligned bikeRoot with tactile turn-in heading yaw during weaves
       const roadPitchUnderBikeRad = Math.atan(routeSample.gradePct / 100);
       const turnInYawRad = (-ch.yawAngleDeg * Math.PI) / 180;
       bikeRoot.position.set(lateralOffsetM, 0, 0);

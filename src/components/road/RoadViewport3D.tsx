@@ -994,7 +994,6 @@ function buildTrafficVehicleMesh(
   rearPlate.position.set(0, 0.44, halfL + 0.03);
   root.add(frontPlate, rearPlate);
 
-  // Grounding Ambient Occlusion Contact Shadow hugged 0.015m above tarmac inside vehicle's sloped local plane
   const aoGeo = trackG(new THREE.PlaneGeometry(widthM * 1.28, lengthM * 1.14));
   aoGeo.rotateX(-Math.PI / 2);
   const aoMat = trackM(
@@ -1118,7 +1117,6 @@ function buildTrafficVehicleMesh(
     root.add(vortexLeft, vortexRight);
   }
 
-  // Enforce YXZ Euler rotation order so yaw applies around world up and pitch tilts along the slope
   root.rotation.order = 'YXZ';
 
   return {
@@ -2925,7 +2923,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         overheadLampPointLight.intensity = 0;
       }
 
-      // Pass 1: Slope-align every traffic vehicle & its ground contact shadow to exact road grade tangent
       const blinkerOn = Math.sin(tSec * Math.PI * 2 * 2.4) > 0;
       const headlightNightGlow = isMidnight ? 4.8 : isMonsoon ? 3.2 : 2.1;
 
@@ -2943,8 +2940,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         sampleSplineAtRelDist(relDistM, v.lateralM, vehPosScratch, poseScratch);
         slotMesh.root.position.copy(vehPosScratch);
 
-        // With rotation.order = 'YXZ', rotating Y by +PI flips local +Z/-Z, so oncoming pitch negates
-        // to match the downhill slope cleanly with all tires and AO shadow flush on the tarmac.
         const alignedPitch = v.oncoming ? -poseScratch.pitch : poseScratch.pitch;
         slotMesh.root.rotation.set(
           alignedPitch,
@@ -3055,10 +3050,11 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         });
       }
 
-      // Pass 1: Pitch player bikeRoot & contact shadow along exact road slope underneath tires
+      // Pass 1 + Pass 2: Slope-aligned bikeRoot with tactile turn-in heading yaw during weaves
       const roadPitchUnderBikeRad = Math.atan(routeSample.gradePct / 100);
+      const turnInYawRad = (-ch.yawAngleDeg * Math.PI) / 180;
       bikeRoot.position.set(lateralOffsetM, 0, 0);
-      bikeRoot.rotation.set(roadPitchUnderBikeRad, 0, 0);
+      bikeRoot.rotation.set(roadPitchUnderBikeRad, turnInYawRad, 0);
       bikeLeanGroup.rotation.z = (-ch.leanAngleDeg * Math.PI) / 180;
       bikePitchGroup.rotation.x = (ch.pitchAngleDeg * Math.PI) / 180;
 
@@ -3265,7 +3261,6 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         const wheeliePitchBoost =
           isPowerWheelieGear && ch.pitchAngleDeg > 1.5 ? pitchRad * 1.04 : pitchRad * 0.88;
 
-        // Include roadPitchUnderBikeRad so Cam 1 POV tracks uphill climbs & crest sightlines naturally
         camera.position.set(
           lateralOffsetM + headLatArcOffset + vibX * 0.65 + buffetX,
           headPivotHeightM -
@@ -3278,16 +3273,16 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         camera.rotation.order = 'YXZ';
         camera.rotation.set(
           -0.08 + roadPitchUnderBikeRad * 0.82 + wheeliePitchBoost + forkDivePitchRad,
-          (-ch.leanAngleDeg * 0.08 * Math.PI) / 180,
+          turnInYawRad * 0.65,
           bikeRollRad * 0.78,
         );
       } else if (cam === 'side') {
         exteriorHost.visible = true;
         povCockpitGroup.visible = false;
 
-        const targetChaseX = lateralOffsetM - ch.leanAngleDeg * 0.024;
-        const springK = 26;
-        const dampC = 8.4;
+        const targetChaseX = lateralOffsetM - ch.leanAngleDeg * 0.022;
+        const springK = 32;
+        const dampC = 10.2;
         const accelX = (targetChaseX - chasePos.x) * springK - chaseVelX * dampC;
         chaseVelX += accelX * dt;
         chasePos.x += chaseVelX * dt;
@@ -3306,7 +3301,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         );
         camera.rotation.order = 'YXZ';
         camera.lookAt(
-          lateralOffsetM + ch.leanAngleDeg * 0.008,
+          lateralOffsetM + ch.yawAngleDeg * 0.022,
           0.78 + Math.sin(roadPitchUnderBikeRad) * 2.5,
           -2.5,
         );

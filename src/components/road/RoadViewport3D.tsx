@@ -73,6 +73,11 @@ interface RidePersonalBests {
   totalDistanceKm: number;
 }
 
+interface SplineSamplePose {
+  yaw: number;
+  pitch: number;
+}
+
 const PERSONAL_BESTS_STORAGE_KEY = 'bikeSimPersonalBests_v1';
 const RAIN_COUNT = 320;
 const SMOKE_COUNT = 32;
@@ -989,6 +994,7 @@ function buildTrafficVehicleMesh(
   rearPlate.position.set(0, 0.44, halfL + 0.03);
   root.add(frontPlate, rearPlate);
 
+  // Grounding Ambient Occlusion Contact Shadow hugged 0.015m above tarmac inside vehicle's sloped local plane
   const aoGeo = trackG(new THREE.PlaneGeometry(widthM * 1.28, lengthM * 1.14));
   aoGeo.rotateX(-Math.PI / 2);
   const aoMat = trackM(
@@ -1111,6 +1117,9 @@ function buildTrafficVehicleMesh(
     vortexRight.visible = false;
     root.add(vortexLeft, vortexRight);
   }
+
+  // Enforce YXZ Euler rotation order so yaw applies around world up and pitch tilts along the slope
+  root.rotation.order = 'YXZ';
 
   return {
     root,
@@ -1701,6 +1710,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const gantryUnits: THREE.Group[] = [];
     for (let g = 0; g < GANTRY_COUNT; g++) {
       const unit = new THREE.Group();
+      unit.rotation.order = 'YXZ';
       const leftP = new THREE.Mesh(gantryPillarGeo, gantryMetalMat);
       leftP.position.set(-5.6, 3.4, 0);
       const rightP = new THREE.Mesh(gantryPillarGeo, gantryMetalMat);
@@ -1764,6 +1774,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
     // 7. 3D Articulated Motorcycle Rig + Grounding AO Contact Shadow + Heat-Haze Ribbon
     const bikeRoot = new THREE.Group();
+    bikeRoot.rotation.order = 'YXZ';
     scene.add(bikeRoot);
 
     const bikeContactGeo = new THREE.PlaneGeometry(1.15, 2.35);
@@ -2156,6 +2167,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
     const scrubLife = new Float32Array(TIRE_SCRUB_COUNT);
     const scrubPos = new Float32Array(TIRE_SCRUB_COUNT * 3);
+    const scrubPitch = new Float32Array(TIRE_SCRUB_COUNT);
     let scrubCursor = 0;
     let scrubSpawnAccum = 0;
 
@@ -2236,7 +2248,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       new THREE.Vector2(width, height),
       0.42, // strength
       0.55, // radius
-      0.86, // threshold (only emissive headlights, tail lamps, shift LEDs & flame pops bloom)
+      0.86, // threshold
     );
     const outputPass = new OutputPass();
 
@@ -2311,6 +2323,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       speedFxCanvasRef.current.height = height;
     }
 
+    // Spline arrays storing exact world position, heading yaw, and slope pitch along the track
     const SPLINE_SAMPLES = 78;
     const SPLINE_STEP_M = 3.2;
     const SPLINE_BEHIND = 9;
@@ -2318,12 +2331,14 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     const spY = new Float32Array(SPLINE_SAMPLES);
     const spZ = new Float32Array(SPLINE_SAMPLES);
     const spYaw = new Float32Array(SPLINE_SAMPLES);
+    const spPitch = new Float32Array(SPLINE_SAMPLES);
 
     const sampleSplineAtRelDist = (
       relDistM: number,
       lateralM: number,
       outPos: THREE.Vector3,
-    ): number => {
+      outPose: SplineSamplePose,
+    ): void => {
       const fIdx = SPLINE_BEHIND + relDistM / SPLINE_STEP_M;
       const clamped = Math.max(0, Math.min(SPLINE_SAMPLES - 1.001, fIdx));
       const i0 = Math.floor(clamped);
@@ -2332,17 +2347,21 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       const cy = spY[i0] + (spY[i0 + 1] - spY[i0]) * frac;
       const cz = spZ[i0] + (spZ[i0 + 1] - spZ[i0]) * frac;
       const yaw = spYaw[i0] + (spYaw[i0 + 1] - spYaw[i0]) * frac;
+      const pitch = spPitch[i0] + (spPitch[i0 + 1] - spPitch[i0]) * frac;
       const rightX = Math.cos(yaw);
       const rightZ = Math.sin(yaw);
       outPos.set(cx + rightX * lateralM, cy, cz + rightZ * lateralM);
-      return yaw;
+      outPose.yaw = yaw;
+      outPose.pitch = pitch;
     };
 
     const chasePos = new THREE.Vector3(0, 1.35, 2.35);
     let chaseVelX = 0;
     let chaseShiftKickZ = 0;
     const vehPosScratch = new THREE.Vector3();
+    const poseScratch: SplineSamplePose = { yaw: 0, pitch: 0 };
     const dummy = new THREE.Object3D();
+    dummy.rotation.order = 'YXZ';
 
     let rafId = 0;
     let lastDashUpdateMs = 0;
@@ -2750,10 +2769,12 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
       track.update(ch.distanceM, rId, manIncline, tSec, curWeather);
 
+      // Integrate local road spline & exact slope pitch tangent at every node
       spX[SPLINE_BEHIND] = 0;
       spY[SPLINE_BEHIND] = 0;
       spZ[SPLINE_BEHIND] = 0;
       spYaw[SPLINE_BEHIND] = 0;
+      spPitch[SPLINE_BEHIND] = Math.atan(routeSample.gradePct / 100);
       {
         let sx = 0;
         let sy = 0;
@@ -2772,6 +2793,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           spY[i] = sy;
           spZ[i] = sz;
           spYaw[i] = syaw;
+          spPitch[i] = pitchR;
         }
         sx = 0;
         sy = 0;
@@ -2790,6 +2812,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           spY[i] = sy;
           spZ[i] = sz;
           spYaw[i] = syaw;
+          spPitch[i] = pitchR;
         }
       }
 
@@ -2805,9 +2828,9 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           continue;
         }
         unit.visible = true;
-        const yawG = sampleSplineAtRelDist(relD, 0, vehPosScratch);
+        sampleSplineAtRelDist(relD, 0, vehPosScratch, poseScratch);
         unit.position.copy(vehPosScratch);
-        unit.rotation.set(0, -yawG, 0);
+        unit.rotation.set(poseScratch.pitch, -poseScratch.yaw, 0);
       }
 
       catEyeMat.emissiveIntensity = isMidnight ? 4.2 : isMonsoon ? 3.2 : 2.1;
@@ -2820,9 +2843,9 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         if (relD < -8 || relD > 210) continue;
         const laneStudOffsets: readonly number[] = [-1.4, 1.1];
         for (const ox of laneStudOffsets) {
-          const yawS = sampleSplineAtRelDist(relD, ox, vehPosScratch);
+          sampleSplineAtRelDist(relD, ox, vehPosScratch, poseScratch);
           dummy.position.set(vehPosScratch.x, vehPosScratch.y + 0.024, vehPosScratch.z);
-          dummy.rotation.set(0, -yawS, 0);
+          dummy.rotation.set(poseScratch.pitch, -poseScratch.yaw, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           catEyeInst.setMatrixAt(studIdx++, dummy.matrix);
@@ -2849,29 +2872,29 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           if (relD < -22 || relD > 210) continue;
 
           const side = k % 2 === 0 ? -1 : 1;
-          const yawL = sampleSplineAtRelDist(relD, side * 5.3, vehPosScratch);
+          sampleSplineAtRelDist(relD, side * 5.3, vehPosScratch, poseScratch);
 
           dummy.position.set(vehPosScratch.x, vehPosScratch.y + 3.8, vehPosScratch.z);
-          dummy.rotation.set(0, -yawL, 0);
+          dummy.rotation.set(0, -poseScratch.yaw, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           lampPoleInst.setMatrixAt(lampIdx, dummy.matrix);
 
-          sampleSplineAtRelDist(relD, side * 4.0, vehPosScratch);
+          sampleSplineAtRelDist(relD, side * 4.0, vehPosScratch, poseScratch);
           dummy.position.set(vehPosScratch.x, vehPosScratch.y + 7.45, vehPosScratch.z);
-          dummy.rotation.set(0, -yawL, 0);
+          dummy.rotation.set(0, -poseScratch.yaw, 0);
           dummy.updateMatrix();
           lampArmInst.setMatrixAt(lampIdx, dummy.matrix);
 
-          sampleSplineAtRelDist(relD, side * 2.8, vehPosScratch);
+          sampleSplineAtRelDist(relD, side * 2.8, vehPosScratch, poseScratch);
           dummy.position.set(vehPosScratch.x, vehPosScratch.y + 7.35, vehPosScratch.z);
-          dummy.rotation.set(0, -yawL, 0);
+          dummy.rotation.set(0, -poseScratch.yaw, 0);
           dummy.updateMatrix();
           lampHeadInst.setMatrixAt(lampIdx, dummy.matrix);
 
-          sampleSplineAtRelDist(relD, side * 2.1, vehPosScratch);
+          sampleSplineAtRelDist(relD, side * 2.1, vehPosScratch, poseScratch);
           dummy.position.set(vehPosScratch.x, vehPosScratch.y + 0.025, vehPosScratch.z);
-          dummy.rotation.set(0, -yawL, 0);
+          dummy.rotation.set(poseScratch.pitch, -poseScratch.yaw, 0);
           dummy.scale.set(1, 1, isMonsoon ? 1.55 : 1.0);
           dummy.updateMatrix();
           lampPoolInst.setMatrixAt(lampIdx, dummy.matrix);
@@ -2902,6 +2925,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         overheadLampPointLight.intensity = 0;
       }
 
+      // Pass 1: Slope-align every traffic vehicle & its ground contact shadow to exact road grade tangent
       const blinkerOn = Math.sin(tSec * Math.PI * 2 * 2.4) > 0;
       const headlightNightGlow = isMidnight ? 4.8 : isMonsoon ? 3.2 : 2.1;
 
@@ -2916,9 +2940,17 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         slotMesh.root.visible = true;
 
         const relDistM = v.distanceM - ch.distanceM;
-        const yawAtVeh = sampleSplineAtRelDist(relDistM, v.lateralM, vehPosScratch);
+        sampleSplineAtRelDist(relDistM, v.lateralM, vehPosScratch, poseScratch);
         slotMesh.root.position.copy(vehPosScratch);
-        slotMesh.root.rotation.set(0, -yawAtVeh + (v.oncoming ? Math.PI : 0), 0);
+
+        // With rotation.order = 'YXZ', rotating Y by +PI flips local +Z/-Z, so oncoming pitch negates
+        // to match the downhill slope cleanly with all tires and AO shadow flush on the tarmac.
+        const alignedPitch = v.oncoming ? -poseScratch.pitch : poseScratch.pitch;
+        slotMesh.root.rotation.set(
+          alignedPitch,
+          -poseScratch.yaw + (v.oncoming ? Math.PI : 0),
+          0,
+        );
 
         const wheelSpinDelta = (v.speedMps / 0.36) * dt;
         for (let wIdx = 0; wIdx < slotMesh.wheels.length; wIdx++) {
@@ -3023,7 +3055,10 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         });
       }
 
+      // Pass 1: Pitch player bikeRoot & contact shadow along exact road slope underneath tires
+      const roadPitchUnderBikeRad = Math.atan(routeSample.gradePct / 100);
       bikeRoot.position.set(lateralOffsetM, 0, 0);
+      bikeRoot.rotation.set(roadPitchUnderBikeRad, 0, 0);
       bikeLeanGroup.rotation.z = (-ch.leanAngleDeg * Math.PI) / 180;
       bikePitchGroup.rotation.x = (ch.pitchAngleDeg * Math.PI) / 180;
 
@@ -3165,13 +3200,15 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           scrubPos[rIdx * 3] = lateralOffsetM - leanSideOffset;
           scrubPos[rIdx * 3 + 1] = 0.016;
           scrubPos[rIdx * 3 + 2] = 0.04;
+          scrubPitch[rIdx] = roadPitchUnderBikeRad;
 
           const fIdx = scrubCursor % TIRE_SCRUB_COUNT;
           scrubCursor++;
           scrubLife[fIdx] = 0.85;
           scrubPos[fIdx * 3] = lateralOffsetM + leanSideOffset;
-          scrubPos[fIdx * 3 + 1] = 0.016;
+          scrubPos[fIdx * 3 + 1] = 0.016 + Math.sin(roadPitchUnderBikeRad) * 1.32;
           scrubPos[fIdx * 3 + 2] = -1.32;
+          scrubPitch[fIdx] = roadPitchUnderBikeRad;
         }
       }
 
@@ -3179,9 +3216,11 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
       for (let i = 0; i < TIRE_SCRUB_COUNT; i++) {
         if (scrubLife[i] > 0.02) {
           scrubLife[i] = Math.max(0, scrubLife[i] - dt * 1.45);
-          scrubPos[i * 3 + 2] += Math.max(4, Math.abs(curSpeedMps)) * dt;
+          const stepZ = Math.max(4, Math.abs(curSpeedMps)) * dt;
+          scrubPos[i * 3 + 2] += stepZ;
+          scrubPos[i * 3 + 1] -= Math.sin(scrubPitch[i]) * stepZ;
           dummy.position.set(scrubPos[i * 3], scrubPos[i * 3 + 1], scrubPos[i * 3 + 2]);
-          dummy.rotation.set(0, 0, 0);
+          dummy.rotation.set(scrubPitch[i], 0, 0);
           dummy.scale.set(0.85 + (1 - scrubLife[i]) * 0.35, 1, 0.7 + scrubLife[i] * 0.65);
           dummy.updateMatrix();
           scrubInst.setMatrixAt(activeScrubs++, dummy.matrix);
@@ -3226,14 +3265,19 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         const wheeliePitchBoost =
           isPowerWheelieGear && ch.pitchAngleDeg > 1.5 ? pitchRad * 1.04 : pitchRad * 0.88;
 
+        // Include roadPitchUnderBikeRad so Cam 1 POV tracks uphill climbs & crest sightlines naturally
         camera.position.set(
           lateralOffsetM + headLatArcOffset + vibX * 0.65 + buffetX,
-          headPivotHeightM - headVertArcDrop + Math.sin(pitchRad) * 0.32 + vibY * 0.55 + buffetY,
+          headPivotHeightM -
+            headVertArcDrop +
+            Math.sin(pitchRad + roadPitchUnderBikeRad) * 0.32 +
+            vibY * 0.55 +
+            buffetY,
           -0.62,
         );
         camera.rotation.order = 'YXZ';
         camera.rotation.set(
-          -0.1 + wheeliePitchBoost + forkDivePitchRad,
+          -0.08 + roadPitchUnderBikeRad * 0.82 + wheeliePitchBoost + forkDivePitchRad,
           (-ch.leanAngleDeg * 0.08 * Math.PI) / 180,
           bikeRollRad * 0.78,
         );
@@ -3248,7 +3292,8 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         chaseVelX += accelX * dt;
         chasePos.x += chaseVelX * dt;
 
-        const desiredY = 1.24 + Math.max(0, ch.pitchAngleDeg * 0.008);
+        const desiredY =
+          1.24 - Math.sin(roadPitchUnderBikeRad) * 2.1 + Math.max(0, ch.pitchAngleDeg * 0.008);
         const desiredZ = 2.25 + speedNorm * 0.35 + chaseShiftKickZ;
         const springAlpha = Math.min(1, dt * 8.5);
         chasePos.y += (desiredY - chasePos.y) * springAlpha;
@@ -3260,7 +3305,11 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
           chasePos.z,
         );
         camera.rotation.order = 'YXZ';
-        camera.lookAt(lateralOffsetM + ch.leanAngleDeg * 0.008, 0.78, -2.5);
+        camera.lookAt(
+          lateralOffsetM + ch.leanAngleDeg * 0.008,
+          0.78 + Math.sin(roadPitchUnderBikeRad) * 2.5,
+          -2.5,
+        );
         camera.rotation.z = (-ch.leanAngleDeg * 0.24 * Math.PI) / 180;
       } else if (cam === 'chase') {
         exteriorHost.visible = true;
@@ -3268,11 +3317,15 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
 
         camera.position.set(
           lateralOffsetM + 1.15 + curbWaveX * 1.1,
-          0.52 - forkDropM * 0.2 + vibY * 0.75,
+          0.52 - Math.sin(roadPitchUnderBikeRad) * 0.85 - forkDropM * 0.2 + vibY * 0.75,
           0.85,
         );
         camera.rotation.order = 'XYZ';
-        camera.lookAt(lateralOffsetM + 0.05, 0.48, -0.62);
+        camera.lookAt(
+          lateralOffsetM + 0.05,
+          0.48 + Math.sin(roadPitchUnderBikeRad) * 0.62,
+          -0.62,
+        );
       } else {
         exteriorHost.visible = true;
         povCockpitGroup.visible = false;
@@ -3284,7 +3337,7 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
         const el = orbitRef.current.elevation;
         const dist = 2.85;
         const targetX = lateralOffsetM;
-        const targetY = 0.68;
+        const targetY = 0.68 + Math.sin(roadPitchUnderBikeRad) * 0.68;
         const targetZ = -0.68;
 
         camera.position.set(

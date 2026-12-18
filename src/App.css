@@ -1546,3 +1546,330 @@
     bottom: 126px;
   }
 }
+
+/* ==========================================================================
+   Restored App.tsx Dark-Mode Component Classes
+   ========================================================================== */
+.app-shell {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 20px 20px 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tutorial-trigger-btn {
+  background: #172538;
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 8px;
+  padding: 8px 14px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tutorial-trigger-btn:hover {
+  background: #1e334d;
+}
+
+.mute-btn {
+  background: #1e293b;
+  color: #e2e8f0;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 8px 14px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mute-btn.muted {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+}
+
+.install-cta-btn {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.install-cta-btn:hover {
+  background: rgba(245, 158, 11, 0.28);
+}
+
+.install-dismiss-btn {
+  background: transparent;
+  border: 1px solid #334155;
+  color: #94a3b8;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.install-dismiss-btn:hover {
+  color: #e2e8f0;
+  border-color: #475569;
+}
+
+.preset-pill,
+.scenario-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: #141821;
+  border: 1px solid #262d3d;
+  color: #cbd5e1;
+  border-radius: 999px;
+  padding: 7px 13px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.scenario-btn {
+  border-radius: 8px;
+  background: #111622;
+  border-color: #283247;
+}
+
+.preset-pill:hover,
+.scenario-btn:hover {
+  border-color: #38bdf8;
+  color: #f8fafc;
+}
+
+.preset-pill.active {
+  border-color: #38bdf8;
+  background: #172538;
+  color: #f8fafc;
+}
+
+.pill-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.pill-title {
+  font-weight: 700;
+  color: inherit;
+}
+
+.pill-sub {
+  font-size: 10.5px;
+  color: #94a3b8;
+  font-weight: 500;
+}
+
+.telemetry-card {
+  background: #141821;
+  border: 1px solid #262d3d;
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.t-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+  font-weight: 700;
+}
+
+.t-value {
+  font-size: 18px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.t-sub {
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+.t-sub-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+.run-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  background: #1e293b;
+  color: #cbd5e1;
+  border: 1px solid #334155;
+}
+
+.run-badge.running,
+.run-badge.badge-ok {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.run-badge.cranking,
+.run-badge.badge-warn {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.48);
+  color: #fde68a;
+}
+
+.run-badge.stalled,
+.run-badge.off,
+.run-badge.badge-crit {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+}
+
+.exhaust-bench-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.exhaust-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.exhaust-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.ex-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: #0d111a;
+  border: 1px solid #263044;
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.ex-metric span {
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+  font-weight: 700;
+}
+
+.ex-metric strong {
+  font-size: 12.5px;
+  color: #f8fafc;
+}
+
+.baffle-toggle {
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid #334155;
+  background: #172030;
+  color: #e2e8f0;
+}
+
+.baffle-toggle.baffle-in {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+}
+
+.baffle-toggle.baffle-out {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+}
+
+.baffle-toggle.baffle-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.exhaust-pills {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.exhaust-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #0e131d;
+  border: 1px solid #262f42;
+  color: #cbd5e1;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.exhaust-pill:hover {
+  border-color: #475569;
+}
+
+.exhaust-pill.active {
+  background: #152236;
+  border-color: #38bdf8;
+  color: #f8fafc;
+}
+
+@media (max-width: 640px) {
+  .app-shell {
+    padding: 8px 8px 118px;
+    gap: 8px;
+    overflow-x: hidden;
+  }
+
+  .preset-pill,
+  .scenario-btn {
+    flex-shrink: 0;
+    padding: 5px 10px;
+    font-size: 11px;
+  }
+
+  .telemetry-card {
+    padding: 8px 10px;
+  }
+
+  .t-value {
+    font-size: 15px;
+  }
+
+  .exhaust-pills {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

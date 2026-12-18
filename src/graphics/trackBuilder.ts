@@ -390,6 +390,7 @@ function buildRibbonGeometry(sliceCount: number): THREE.BufferGeometry {
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
+  geo.computeVertexNormals();
   return geo;
 }
 
@@ -817,6 +818,12 @@ export function createDynamicTrackSystem(
     rcPos.needsUpdate = true;
     ltPos.needsUpdate = true;
     rtPos.needsUpdate = true;
+
+    roadGeo.computeVertexNormals();
+    leftCurbGeo.computeVertexNormals();
+    rightCurbGeo.computeVertexNormals();
+    leftTerrainGeo.computeVertexNormals();
+    rightTerrainGeo.computeVertexNormals();
 
     const placeAtWorldD = (
       worldD: number,

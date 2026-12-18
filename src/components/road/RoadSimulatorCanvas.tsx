@@ -938,7 +938,7 @@ export const RoadSimulatorCanvas: React.FC<RoadSimulatorCanvasProps> = ({
         70,
       );
       ctx.fillStyle = '#7dd3fc';
-      ctx.fillText(`${ch.roadSectionLabel} · ${ex.shortName.toUpperCase()}`, 22, 87);
+      ctx.fillText(`${routeProfile.name.toUpperCase()} · ${ex.shortName.toUpperCase()}`, 22, 87);
 
       if (routeProfile.hasDragTimer) {
         ctx.fillStyle = 'rgba(11, 15, 23, 0.84)';
@@ -954,9 +954,8 @@ export const RoadSimulatorCanvas: React.FC<RoadSimulatorCanvasProps> = ({
 
         ctx.fillStyle = '#e2e8f0';
         ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-        const t60 = ch.time0To60Sec !== null ? `${ch.time0To60Sec.toFixed(2)}s` : '—';
         const t100 = ch.time0To100Sec !== null ? `${ch.time0To100Sec.toFixed(2)}s` : '—';
-        ctx.fillText(`0–60: ${t60}   0–100: ${t100}   TOP: ${ch.topSpeedKph.toFixed(0)}`, 22, 148);
+        ctx.fillText(`0–100: ${t100}   GRADE: ${ch.roadGradePct.toFixed(1)}%`, 22, 148);
       }
 
       const warnings: { text: string; color: string }[] = [];

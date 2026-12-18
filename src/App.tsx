@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ENGINE_PRESETS } from './data/engines';
 import type { EnginePreset } from './data/engines';
-import { EXHAUST_PROFILES } from './data/exhausts';
+import { computeSoundPressureDba, EXHAUST_PROFILES } from './data/exhausts';
 import type { ExhaustProfile } from './data/exhausts';
-import { getRouteProfile, getRouteSampleAtDistance, ROAD_ROUTES } from './data/routes';
+import { getRouteSampleAtDistance, ROAD_ROUTES } from './data/routes';
 import type { RoadCameraMode, RoadRouteId } from './data/routes';
 import { EngineCadCanvas } from './components/EngineCadCanvas';
 import type { ExhaustFlameState } from './components/EngineCadCanvas';
@@ -20,25 +20,28 @@ import { useRiderControls } from './hooks/useRiderControls';
 import type { WeatherPreset } from './graphics/trackBuilder';
 import {
   applyGearShift,
-  computeGearRatio,
-  createInitialDrivetrainState,
-  getSharedRevLimiterState,
-  stepDrivetrain,
+  getOverallRatio,
+  resetSharedRevLimiterState,
+  stepDrivetrainPhysics,
 } from './physics/drivetrain';
 import type {
+  DrivetrainControls,
   DrivetrainMode,
-  DrivetrainState,
   EngineRunState,
   SprocketMod,
 } from './physics/drivetrain';
-import { computeMechanicalStress } from './physics/stress';
+import { evaluateMechanicalStress } from './physics/stress';
 import type { MechanicalStressReport } from './physics/stress';
 import { createInitialChassisState, stepChassisDynamics } from './physics/chassis';
 import type { ChassisState } from './physics/chassis';
-import { createInitialExhaustThermalState, stepExhaustThermals } from './physics/thermals';
-import type { ExhaustThermalState } from './physics/thermals';
-import { computeExhaustSplDba } from './physics/acoustics';
 import './App.css';
+
+interface LocalDrivetrainState extends DrivetrainControls {
+  rpm: number;
+  throttle: number;
+  clutchEngagement: number;
+  speedMps: number;
+}
 
 type WorkspaceViewMode = 'LAB_BENCH' | 'ROAD_TRACK';
 export type RideAssistMode = 'ARCADE_ASSIST' | 'MANUAL_SIM';
@@ -95,21 +98,24 @@ interface TelemetrySnapshot {
 function buildInitialTelemetry(
   preset: EnginePreset,
   gearIndex: number,
-  sprocketMod: SprocketMod,
+  _sprocketMod: SprocketMod,
   exhaust: ExhaustProfile,
   dbKillerInstalled: boolean,
   initialRunState: EngineRunState = 'RUNNING',
 ): TelemetrySnapshot {
   const startRpm = initialRunState === 'RUNNING' ? preset.idleRpm : 0;
   const cyclesPerRev = preset.strokeCycles === 2 ? 1 : 0.5;
-  const baseDba = computeExhaustSplDba(
-    preset,
+  const baseDba = computeSoundPressureDba({
     exhaust,
     dbKillerInstalled,
-    startRpm,
-    0,
-    initialRunState,
-  );
+    rpm: startRpm,
+    idleRpm: preset.idleRpm,
+    redlineRpm: preset.redlineRpm,
+    throttle: 0,
+    isRunning: initialRunState === 'RUNNING',
+    isCranking: false,
+    popActive: false,
+  });
   return {
     rpm: startRpm,
     throttle: 0,
@@ -137,7 +143,15 @@ function buildInitialTelemetry(
     time0To100Sec: null,
     sprintElapsedSec: 0,
     sprintActive: false,
-    stress: computeMechanicalStress(preset, startRpm, 0, gearIndex, 0, sprocketMod),
+    stress: evaluateMechanicalStress({
+      preset,
+      rpm: startRpm,
+      throttle: 0,
+      gearIndex,
+      inclinePct: 0,
+      speedKph: 0,
+      isStalled: initialRunState !== 'RUNNING',
+    }),
   };
 }
 
@@ -267,7 +281,7 @@ export function App() {
     routeIdRef.current = routeId;
   }, [routeId]);
 
-  const physicsRef = useRef<DrivetrainState>({
+  const physicsRef = useRef<LocalDrivetrainState>({
     rpm: ENGINE_PRESETS[0].idleRpm,
     throttle: 0,
     clutchEngagement: 1,
@@ -300,6 +314,7 @@ export function App() {
   const speedMpsRef = useRef<number>(0);
   const runStateRef = useRef<EngineRunState>('RUNNING');
   const crankTimerRef = useRef<number>(0);
+  const flareTimerRef = useRef<number>(0);
   const shiftCutTimerRef = useRef<number>(0);
   const slipperTimerRef = useRef<number>(0);
   const kickbackAngleRef = useRef<number>(0);
@@ -403,29 +418,26 @@ export function App() {
         return;
       }
 
-      const shifted = applyGearShift({
-        preset: currentPreset,
-        currentRpm: rpmRef.current,
-        speedMps: speedMpsRef.current,
-        fromGear: currentGear,
-        toGear: nextGear,
-        sprocketMod: sprocketRef.current,
-        clutchEngagement: clutchEngagementRef.current,
-        autoClutch: autoClutchRef.current,
-        runState: runStateRef.current,
-        throttle: throttleRef.current,
-        exhaust: exhaustRef.current,
-      });
+      const shifted = applyGearShift(
+        currentPreset,
+        currentGear,
+        nextGear,
+        rpmRef.current,
+        speedMpsRef.current,
+        sprocketRef.current,
+        runStateRef.current,
+        throttleRef.current,
+      );
 
-      rpmRef.current = shifted.newRpm;
-      physicsRef.current.rpm = shifted.newRpm;
+      rpmRef.current = shifted.rpm;
+      physicsRef.current.rpm = shifted.rpm;
       physicsRef.current.gearIndex = nextGear;
       gearRef.current = nextGear;
       shiftCutTimerRef.current = shifted.shiftCutTimerSec;
       slipperTimerRef.current = shifted.slipperActiveTimerSec;
       setGearIndex(nextGear);
 
-      if (shifted.stalledFromDump) {
+      if (shifted.runState === 'STALLED' && runStateRef.current === 'RUNNING') {
         runStateRef.current = 'STALLED';
         rpmRef.current = 0;
         physicsRef.current.rpm = 0;
@@ -515,15 +527,30 @@ export function App() {
   useEffect(() => {
     const startIdling = assistModeRef.current === 'ARCADE_ASSIST';
     const initialGear = startIdling ? 1 : 0;
-    const init = createInitialDrivetrainState(preset, startIdling);
-    init.gearIndex = initialGear;
-    physicsRef.current = init;
-    rpmRef.current = init.rpm;
+    const initRunState: EngineRunState = startIdling ? 'RUNNING' : 'OFF';
+    const initRpm = startIdling ? preset.idleRpm : 0;
+    resetSharedRevLimiterState();
+    physicsRef.current = {
+      rpm: initRpm,
+      throttle: 0,
+      clutchEngagement: 1,
+      speedMps: 0,
+      mode: 'ROAD_DYNO',
+      gearIndex: initialGear,
+      sprocketMod: { frontDelta: 0, rearDelta: 0 },
+      inclinePct: 0,
+      autoClutch: autoClutchRef.current,
+      exhaust: exhaustRef.current,
+      dbKillerInstalled: dbKillerRef.current,
+      allowHillRollback: viewModeRef.current === 'ROAD_TRACK',
+    };
+    rpmRef.current = initRpm;
     throttleRef.current = 0;
     clutchEngagementRef.current = 1;
     speedMpsRef.current = 0;
-    runStateRef.current = init.runState;
+    runStateRef.current = initRunState;
     crankTimerRef.current = 0;
+    flareTimerRef.current = 0;
     shiftCutTimerRef.current = 0;
     slipperTimerRef.current = 0;
     kickbackAngleRef.current = 0;
@@ -544,7 +571,7 @@ export function App() {
         { frontDelta: 0, rearDelta: 0 },
         exhaustRef.current,
         dbKillerRef.current,
-        init.runState,
+        initRunState,
       ),
     );
   }, [preset, riderStateRef]);
@@ -553,7 +580,8 @@ export function App() {
     let rafId = 0;
     let lastTimestamp = performance.now();
     let lastUiCommit = 0;
-    let thermalState: ExhaustThermalState = createInitialExhaustThermalState();
+    let headerTempC = 195;
+    let mufflerTempC = 88;
 
     const tick = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTimestamp) / 1000));
@@ -616,21 +644,18 @@ export function App() {
           !riderStateRef.current.brakeHeld
         ) {
           const nextG = gIdx + 1;
-          const shifted = applyGearShift({
-            preset: currentPreset,
-            currentRpm: rpmRef.current,
-            speedMps: speedMpsRef.current,
-            fromGear: gIdx,
-            toGear: nextG,
-            sprocketMod: sprocketRef.current,
-            clutchEngagement: 1,
-            autoClutch: true,
-            runState: 'RUNNING',
-            throttle: throttleRef.current,
-            exhaust: currentExhaust,
-          });
-          rpmRef.current = shifted.newRpm;
-          physicsRef.current.rpm = shifted.newRpm;
+          const shifted = applyGearShift(
+            currentPreset,
+            gIdx,
+            nextG,
+            rpmRef.current,
+            speedMpsRef.current,
+            sprocketRef.current,
+            'RUNNING',
+            throttleRef.current,
+          );
+          rpmRef.current = shifted.rpm;
+          physicsRef.current.rpm = shifted.rpm;
           physicsRef.current.gearIndex = nextG;
           gearRef.current = nextG;
           shiftCutTimerRef.current = shifted.shiftCutTimerSec;
@@ -642,21 +667,18 @@ export function App() {
           Math.abs(speedMpsRef.current) > 2.5
         ) {
           const nextG = gIdx - 1;
-          const shifted = applyGearShift({
-            preset: currentPreset,
-            currentRpm: rpmRef.current,
-            speedMps: speedMpsRef.current,
-            fromGear: gIdx,
-            toGear: nextG,
-            sprocketMod: sprocketRef.current,
-            clutchEngagement: 1,
-            autoClutch: true,
-            runState: 'RUNNING',
-            throttle: throttleRef.current,
-            exhaust: currentExhaust,
-          });
-          rpmRef.current = shifted.newRpm;
-          physicsRef.current.rpm = shifted.newRpm;
+          const shifted = applyGearShift(
+            currentPreset,
+            gIdx,
+            nextG,
+            rpmRef.current,
+            speedMpsRef.current,
+            sprocketRef.current,
+            'RUNNING',
+            throttleRef.current,
+          );
+          rpmRef.current = shifted.rpm;
+          physicsRef.current.rpm = shifted.rpm;
           physicsRef.current.gearIndex = nextG;
           gearRef.current = nextG;
           slipperTimerRef.current = shifted.slipperActiveTimerSec;
@@ -665,27 +687,31 @@ export function App() {
         }
       }
 
-      const step = stepDrivetrain({
-        dt,
+      const step = stepDrivetrainPhysics({
         preset: currentPreset,
-        currentRpm: rpmRef.current,
+        controls: {
+          mode: activeView === 'ROAD_TRACK' ? 'ROAD_DYNO' : modeRef.current,
+          gearIndex: gearRef.current,
+          inclinePct: routeSample.gradePct,
+          sprocketMod: sprocketRef.current,
+          autoClutch: isArcadeAssist ? true : autoClutchRef.current,
+          exhaust: currentExhaust,
+          dbKillerInstalled: currentDbKiller,
+          allowHillRollback: activeView === 'ROAD_TRACK',
+        },
+        riderInput: riderStateRef.current,
+        dt,
         currentThrottle: throttleRef.current,
         currentClutchEngagement: clutchEngagementRef.current,
-        speedMps: speedMpsRef.current,
-        mode: activeView === 'ROAD_TRACK' ? 'ROAD_DYNO' : modeRef.current,
-        gearIndex: gearRef.current,
-        sprocketMod: sprocketRef.current,
-        inclinePct: routeSample.gradePct,
-        autoClutch: isArcadeAssist ? true : autoClutchRef.current,
-        riderInput: riderStateRef.current,
+        currentRpm: rpmRef.current,
+        currentSpeedMps: speedMpsRef.current,
         runState: runStateRef.current,
         crankTimerSec: crankTimerRef.current,
+        flareTimerSec: flareTimerRef.current,
         shiftCutTimerSec: shiftCutTimerRef.current,
         slipperActiveTimerSec: slipperTimerRef.current,
         kickbackAngleDeg: kickbackAngleRef.current,
-        exhaust: currentExhaust,
-        dbKillerInstalled: currentDbKiller,
-        allowHillRollback: activeView === 'ROAD_TRACK',
+        stallEventTriggered: false,
       });
 
       rpmRef.current = step.rpm;
@@ -694,6 +720,7 @@ export function App() {
       speedMpsRef.current = step.speedMps;
       runStateRef.current = step.runState;
       crankTimerRef.current = step.crankTimerSec;
+      flareTimerRef.current = step.flareTimerSec;
       shiftCutTimerRef.current = step.shiftCutTimerSec;
       slipperTimerRef.current = step.slipperActiveTimerSec;
       kickbackAngleRef.current = step.kickbackAngleDeg;
@@ -736,25 +763,27 @@ export function App() {
       });
       chassisRef.current = nextChassis;
 
-      const stress = computeMechanicalStress(
-        currentPreset,
-        step.rpm,
-        step.throttle,
-        gearRef.current,
-        Math.max(0, step.speedKph),
-        sprocketRef.current,
-      );
-
-      thermalState = stepExhaustThermals(thermalState, {
-        dt,
+      const stress = evaluateMechanicalStress({
         preset: currentPreset,
-        exhaust: currentExhaust,
-        dbKillerInstalled: currentDbKiller,
         rpm: step.rpm,
         throttle: step.throttle,
+        gearIndex: gearRef.current,
+        inclinePct: routeSample.gradePct,
         speedKph: Math.max(0, step.speedKph),
         isStalled: step.runState === 'STALLED' || step.runState === 'OFF',
       });
+
+      const targetHeaderC =
+        step.runState === 'RUNNING'
+          ? 185 + (step.rpm / Math.max(1, currentPreset.redlineRpm)) * 280 + step.throttle * 145
+          : 32;
+      const targetMufflerC =
+        step.runState === 'RUNNING'
+          ? 85 + (step.rpm / Math.max(1, currentPreset.redlineRpm)) * 130 + step.throttle * 65
+          : 28;
+      headerTempC += (targetHeaderC - headerTempC) * Math.min(1, dt * 0.45);
+      mufflerTempC += (targetMufflerC - mufflerTempC) * Math.min(1, dt * 0.25);
+
       pistonSpeedMpsLiveRef.current = stress.pistonSpeedMps;
       luggingIndexPctLiveRef.current = stress.luggingIndexPct;
 
@@ -763,7 +792,7 @@ export function App() {
         throttle: step.throttle,
         cylinderCount: currentPreset.cylinderCount,
         strokeCycles: currentPreset.strokeCycles,
-        baseToneHz: currentPreset.baseToneHz,
+        baseToneHz: currentPreset.exhaustToneHz,
         speedMps: step.speedMps,
         dt,
         runState: step.runState,
@@ -787,22 +816,18 @@ export function App() {
         lastUiCommit = now;
         const cyclesPerRev = currentPreset.strokeCycles === 2 ? 1 : 0.5;
         const firingFreqHz = (step.rpm / 60) * currentPreset.cylinderCount * cyclesPerRev;
-        const soundPressureDba = computeExhaustSplDba(
-          currentPreset,
-          currentExhaust,
-          currentDbKiller,
-          step.rpm,
-          step.throttle,
-          step.runState,
-        );
+        const wheelTorqueNm = step.engineTorqueNm * step.overallRatio;
+        const wheelPowerPs = (step.engineTorqueNm * step.rpm) / 7023.5;
+        const batteryVoltage =
+          step.runState === 'RUNNING' ? 14.1 : step.runState === 'CRANKING' ? 11.4 : 12.6;
 
         setTelemetry({
           rpm: step.rpm,
           throttle: step.throttle,
           clutchEngagement: step.clutchEngagement,
           speedKph: step.speedKph,
-          wheelTorqueNm: step.wheelTorqueNm,
-          wheelPowerPs: step.wheelPowerPs,
+          wheelTorqueNm,
+          wheelPowerPs,
           firingFreqHz,
           engineBrakingTorqueNm: step.engineBrakingTorqueNm,
           isOverrunDecel: step.isOverrunDecel,
@@ -811,10 +836,10 @@ export function App() {
           gttActive: step.gttActive,
           runState: step.runState,
           starterInterlockBlocked: step.starterInterlockBlocked,
-          batteryVoltage: step.batteryVoltage,
-          soundPressureDba,
-          exhaustHeaderTempC: thermalState.headerTempC,
-          exhaustMufflerTempC: thermalState.mufflerTempC,
+          batteryVoltage,
+          soundPressureDba: step.soundPressureDba,
+          exhaustHeaderTempC: headerTempC,
+          exhaustMufflerTempC: mufflerTempC,
           leanAngleDeg: nextChassis.leanAngleDeg,
           forkCompressionMm: nextChassis.forkCompressionMm,
           distanceM: nextChassis.distanceM,
@@ -867,7 +892,7 @@ export function App() {
     }
   };
 
-  const effectiveRatio = computeGearRatio(preset, gearIndex, sprocketMod);
+  const effectiveRatio = getOverallRatio(preset, gearIndex, sprocketMod);
   const frontTeeth = preset.transmission.frontSprocketTeeth + sprocketMod.frontDelta;
   const rearTeeth = preset.transmission.rearSprocketTeeth + sprocketMod.rearDelta;
 
@@ -1059,7 +1084,7 @@ export function App() {
             >
               <span className="pill-dot" style={{ backgroundColor: item.accentColor }} />
               <span className="pill-title">{item.name}</span>
-              <span className="pill-sub">{item.layoutLabel}</span>
+              <span className="pill-sub">{item.configuration}</span>
             </button>
           );
         })}
@@ -1573,10 +1598,10 @@ export function App() {
                 <FiringPhaseWheel preset={preset} crankAngleRef={crankAngleRef} />
                 <div className="spec-notes">
                   <p className="spec-title">Architecture &amp; Riding Dynamics</p>
-                  <p>{preset.characterNote}</p>
+                  <p>{preset.description}</p>
                   <div className="spec-chips">
-                    <span>Max Power: {preset.peakPowerPs} PS</span>
-                    <span>Peak Torque: {preset.peakTorqueNm} Nm</span>
+                    <span>Redline: {preset.redlineRpm.toLocaleString()} RPM</span>
+                    <span>Peak Torque: {preset.transmission.peakTorqueNm} Nm</span>
                     <span>
                       Sprockets: {frontTeeth}T / {rearTeeth}T
                     </span>
@@ -1722,7 +1747,7 @@ export function App() {
         <div className="exhaust-bench-head">
           <div>
             <span className="t-label">EXHAUST &amp; ACOUSTICS BENCH</span>
-            <p className="exhaust-note">{exhaust.note}</p>
+            <p className="exhaust-note">{exhaust.dynoNote}</p>
           </div>
           <div className="exhaust-metrics">
             <div className="ex-metric">
@@ -1740,27 +1765,27 @@ export function App() {
               <span>CAT / FLOW</span>
               <strong>
                 {exhaust.catInstalled ? 'Catalytic' : 'Cat-Delete'} ·{' '}
-                {exhaust.backpressureFactor.toFixed(2)}x
+                {exhaust.backpressure.toFixed(2)}x
               </strong>
             </div>
             <button
               type="button"
               className={`baffle-toggle ${
-                !exhaust.hasRemovableDbKiller
+                !exhaust.dbKillerSupported
                   ? 'baffle-disabled'
                   : dbKillerInstalled
                     ? 'baffle-in'
                     : 'baffle-out'
               }`}
-              disabled={!exhaust.hasRemovableDbKiller}
+              disabled={!exhaust.dbKillerSupported}
               onClick={() => setDbKillerInstalled((v) => !v)}
               title={
-                exhaust.hasRemovableDbKiller
+                exhaust.dbKillerSupported
                   ? 'Toggle removable dB-killer baffle insert'
                   : 'This exhaust system has no removable dB-killer insert'
               }
             >
-              {!exhaust.hasRemovableDbKiller
+              {!exhaust.dbKillerSupported
                 ? exhaust.id === 'stock-oem'
                   ? 'Chambered OEM'
                   : 'No Baffle (Open)'
@@ -1786,7 +1811,7 @@ export function App() {
               >
                 <span className="pill-dot" style={{ backgroundColor: item.accentColor }} />
                 <span className="pill-title">{item.name}</span>
-                <span className="pill-sub">{item.materialLabel}</span>
+                <span className="pill-sub">{item.materialBadge}</span>
               </button>
             );
           })}
@@ -1901,7 +1926,16 @@ export function App() {
         </div>
       </footer>
 
-      <RidingTutorialOverlay open={tutorialOpen} onClose={() => setTutorialOpen(false)} />
+      <RidingTutorialOverlay
+        isOpen={tutorialOpen}
+        onClose={() => setTutorialOpen(false)}
+        gearIndex={gearIndex}
+        rpm={telemetry.rpm}
+        speedKph={telemetry.speedKph}
+        lockedThrottle={riderControls.lockedThrottleUi}
+        runState={telemetry.runState}
+        idleRpm={preset.idleRpm}
+      />
     </div>
   );
 }

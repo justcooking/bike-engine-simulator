@@ -542,7 +542,13 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         ctx.fillStyle = '#fde68a';
         ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textAlign = 'left';
-        ctx.fillText('PULL CLUTCH [SPACE] OR SHIFT TO [N] TO START', 16, 25);
+        ctx.fillText(
+          cssW < 340
+            ? 'CLUTCH [SPACE] OR [N] TO START'
+            : 'PULL CLUTCH [SPACE] OR SHIFT TO [N] TO START',
+          16,
+          25,
+        );
       } else if (curRunState === 'STALLED') {
         ctx.fillStyle = 'rgba(239, 68, 68, 0.24)';
         ctx.strokeStyle = '#ef4444';
@@ -554,7 +560,13 @@ export const EngineCadCanvas: React.FC<EngineCadCanvasProps> = ({
         ctx.fillStyle = '#fecaca';
         ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textAlign = 'left';
-        ctx.fillText('STALLED — HOLD [SPACE] CLUTCH + HOLD [E] STARTER', 16, 25);
+        ctx.fillText(
+          cssW < 340
+            ? 'STALLED — [SPACE] + [E]'
+            : 'STALLED — HOLD [SPACE] CLUTCH + HOLD [E] STARTER',
+          16,
+          25,
+        );
       } else if (isLuggingSevere) {
         ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
         ctx.strokeStyle = '#ef4444';

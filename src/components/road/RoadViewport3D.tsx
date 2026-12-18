@@ -1193,10 +1193,10 @@ export const RoadViewport3D: React.FC<RoadViewport3DProps> = ({
     });
 
     const recessedMirrorGlassMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
+      color: 0x111827,
       metalness: 0.9,
-      roughness: 0.05,
-      envMapIntensity: 1.9,
+      roughness: 0.12,
+      envMapIntensity: 0.45,
     });
 
     const rubberGripMat = new THREE.MeshStandardMaterial({

@@ -116,7 +116,7 @@ export function stepChassisDynamics(
   );
 
   // 2. Wheel rotation
-  const wheelRadiusM = input.preset.transmission.wheelRadiusM;
+  const wheelRadiusM = input.preset.chassis.tireCircumferenceM / (2 * Math.PI);
   const wheelAngleRad =
     (prev.wheelAngleRad + (input.speedMps / Math.max(0.2, wheelRadiusM)) * dt) %
     (Math.PI * 200);

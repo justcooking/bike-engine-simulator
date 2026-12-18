@@ -53,8 +53,8 @@ function generateAsphaltPbr(anisotropy: number): PbrTextureSet {
   const [roughC, rCtx] = makeCanvas(w, h);
   const [bumpC, bCtx] = makeCanvas(w, h);
 
-  // Deep charcoal bitumen base (#1E2024)
-  aCtx.fillStyle = '#1e2024';
+  // Bitumen asphalt base (#383d46) so it stays readable under ACES Filmic dusk lighting
+  aCtx.fillStyle = '#383d46';
   aCtx.fillRect(0, 0, w, h);
 
   rCtx.fillStyle = '#d4d4d4';
@@ -100,7 +100,7 @@ function generateAsphaltPbr(anisotropy: number): PbrTextureSet {
 
     if (tone > 0.76) {
       // Light quartz/granite micro-chip glint
-      const v = 50 + Math.floor(rand() * 28);
+      const v = 72 + Math.floor(rand() * 34);
       aCtx.fillStyle = `rgb(${v}, ${v + 2}, ${v + 5})`;
       rCtx.fillStyle = '#a8a8a8';
       bCtx.fillStyle = '#b4b4b4';
